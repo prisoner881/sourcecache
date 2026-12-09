@@ -1,0 +1,21 @@
+# Changelog
+
+Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
+
+## 0.0.1 — 2026-12-09
+
+First release.
+
+- **Proxy listener** for `HTTPS_PROXY` / `HTTP_PROXY`. CONNECTs to cached hosts are decrypted with certificates from a private CA and answered by the cache. All other hosts are tunnelled untouched, or refused with `passthrough: reject`. Plain-HTTP sources (sitedossier) are cached too.
+- **TLS listener** (`listen.tls`) for tools redirected with hostname overrides (/etc/hosts, Kubernetes hostAliases). The certificate comes from the client's SNI and the upstream from the Host header.
+- **WHOIS listeners** (port 43): one per WHOIS server. Replies with rate-limit text count as a 429; "no match" replies are kept for the negative TTL. bgp.tools-style `begin`…`end` bulk queries are supported.
+- **28 keyless sources** built in, covering every source the five tools use without an API key (see [SOURCES.md](SOURCES.md)). Requests that carry credentials (Authorization, Cookie, API-key headers, `key`/`token` query parameters) are forwarded but never cached.
+- **Outbound load balancing** across a configured list of interfaces and sub-interfaces. Every interface carries traffic. Each upstream host gets per-interface concurrency and spacing limits. A 429 rests that interface for that host and moves the request to another one. Connection failures fail over too. A start-up check compares each interface's public IP and refuses duplicates. Optional `SO_BINDTODEVICE` binding and weights.
+- **Hard expiry**: an answer lives for the shortest of the source's TTL, the TTL the answer states (Cache-Control/Expires, or DNS record TTLs for DNS over HTTPS) and `cache.max_ttl` (at most 30 days). Expired answers are never served and are pruned every `cache.prune_interval`.
+- **Validation per source**: crt.sh HTML error pages, RDAP errors, HackerTarget quota messages, DoH SERVFAIL, 429s and 5xx answers are never stored. 404s (and Entra's 400 for unknown tenants) are kept for the negative TTL only.
+- **Request coalescing**: identical requests in flight share one upstream fetch. A fetch finishes and is stored even after the tool that asked for it gives up.
+- **DNS over HTTPS**: RFC 8484 POSTs are keyed on the query with the ID ignored, and each answer carries the asking client's ID. JSON API answers are cached too.
+- **SQLite storage** in WAL mode with zlib-compressed bodies, behind a `Store` interface ready for a PostgreSQL 17 implementation.
+- **Admin endpoint**: `/healthz`, `/stats` (hits, misses, upstream requests saved, per-interface counts, resting hosts), `/ca.pem`, `/purge`, `/prune`, with an optional bearer token.
+- **CLI**: `serve`, `init-ca`, `trust-bundle`, `env`, `check-interfaces`, `sources`, `stats`, `prune`, `purge`.
+- `start-venv.sh` creates and activates the virtual environment, as in the other tools.

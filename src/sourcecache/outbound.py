@@ -1,0 +1,393 @@
+"""Outbound requests, balanced across the configured interfaces.
+
+Every upstream request leaves through one of the interfaces in
+``outbound.interfaces``. For each upstream host the pool tracks, per
+interface, the requests in flight, when the last one started and whether the
+host has asked that interface to back off (HTTP 429 or a WHOIS rate-limit
+reply). A new request goes to the interface with the fewest requests in flight
+for that host (scaled by weight), then the one that has waited longest, so
+traffic is spread evenly across all interfaces while each interface keeps to
+the source's politeness limits on its own.
+
+A 429 rests that interface for that host (for Retry-After, or
+``default_cooldown``) and the request is retried at once on another
+interface, at most once per interface. Connection failures also move the
+request to another interface. Read timeouts and 5xx answers mean the source
+itself is struggling and are returned as they are.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import logging
+import socket
+import ssl
+import struct
+import time
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+
+from .config import Config, Interface, Limits
+
+log = logging.getLogger(__name__)
+
+HOP_BY_HOP = frozenset({
+    "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "trailers", "transfer-encoding", "upgrade",
+})
+# Not forwarded upstream: httpx sets these itself.
+DROP_REQUEST = HOP_BY_HOP | {"host", "content-length", "accept-encoding"}
+# Not relayed to the tool or stored: the body is decoded, re-framed and re-dated by sourcecache.
+DROP_RESPONSE = HOP_BY_HOP | {"content-encoding", "content-length", "set-cookie", "date", "age", "alt-svc"}
+
+CONNECT_FAILURE_COOLDOWN = 15.0
+MAX_RETRY_AFTER = 3600.0
+SIOCGIFADDR = 0x8915
+
+
+class UpstreamError(Exception):
+    """The upstream could not be reached or did not answer in time."""
+
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = status
+
+
+class AllInterfacesResting(Exception):
+    def __init__(self, retry_after: float):
+        super().__init__(f"every interface is resting for this host; retry in {retry_after:.0f}s")
+        self.retry_after = retry_after
+
+
+@dataclass
+class UpstreamResponse:
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+    interface: str
+    host: str
+
+    def header(self, name: str) -> str | None:
+        name = name.lower()
+        for k, v in self.headers:
+            if k.lower() == name:
+                return v
+        return None
+
+    def header_map(self) -> dict[str, str]:
+        return {k.lower(): v for k, v in self.headers}
+
+
+@dataclass
+class _HostIfaceState:
+    inflight: int = 0
+    last_start: float = 0.0  # monotonic
+    rest_until: float = 0.0  # monotonic
+    sent: int = 0
+    rate_limited: int = 0
+
+
+@dataclass
+class OutIface:
+    name: str
+    address: str | None
+    bind_device: bool
+    weight: int
+    public_ip: str | None
+    client: httpx.AsyncClient | None = None
+    requests: int = 0
+    errors: int = 0
+    rate_limited: int = 0
+    observed_public_ip: str | None = None
+
+    def socket_options(self) -> list[tuple[int, int, bytes]]:
+        if self.bind_device and hasattr(socket, "SO_BINDTODEVICE"):
+            return [(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, self.name.encode())]
+        return []
+
+
+def interface_ipv4(name: str) -> str | None:
+    """The IPv4 address of a network interface (Linux), or None."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            packed = fcntl.ioctl(s.fileno(), SIOCGIFADDR, struct.pack("256s", name.encode()[:15]))
+        return socket.inet_ntoa(packed[20:24])
+    except OSError:
+        return None
+
+
+def retry_after_seconds(value: str | None, default: float) -> float:
+    if not value:
+        return default
+    value = value.strip()
+    if value.isdigit():
+        return min(float(value), MAX_RETRY_AFTER)
+    try:
+        return min(max(0.0, parsedate_to_datetime(value).timestamp() - time.time()), MAX_RETRY_AFTER)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return default
+
+
+class OutboundPool:
+    def __init__(self, config: Config):
+        self.config = config
+        self.ifaces: list[OutIface] = []
+        self._state: dict[tuple[str, str], _HostIfaceState] = {}
+        self._cond: dict[str, asyncio.Condition] = {}
+        self._tls = ssl.create_default_context()
+
+    # -- start-up ----------------------------------------------------------------------
+    def _resolve(self, iface: Interface) -> OutIface:
+        address = iface.address
+        if address is None:
+            address = interface_ipv4(iface.name)
+            if address is None:
+                raise ValueError(f"interface {iface.name}: no IPv4 address found; set 'address' in the configuration")
+        return OutIface(iface.name, address, iface.bind_device, iface.weight, iface.public_ip)
+
+    def _client(self, iface: OutIface) -> httpx.AsyncClient:
+        c = self.config
+        transport = httpx.AsyncHTTPTransport(
+            verify=self._tls, trust_env=False, local_address=iface.address,
+            socket_options=iface.socket_options() or None, retries=0,
+            limits=httpx.Limits(max_connections=200, max_keepalive_connections=50, keepalive_expiry=30),
+        )
+        return httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
+                                 timeout=httpx.Timeout(c.read_timeout, connect=c.connect_timeout))
+
+    async def start(self, check_public_ips: bool = True) -> None:
+        if self.config.interfaces:
+            self.ifaces = [self._resolve(i) for i in self.config.interfaces]
+        else:
+            self.ifaces = [OutIface("default", None, False, 1, None)]
+        for i in self.ifaces:
+            i.client = self._client(i)
+        log.info("outbound interfaces: %s", ", ".join(f"{i.name}={i.address or 'default route'}" for i in self.ifaces))
+        if check_public_ips and self.config.interfaces and self.config.public_ip_check_url:
+            problems = await self.check_public_ips()
+            if problems and self.config.public_ip_check_enforce:
+                raise RuntimeError("public IP check failed: " + "; ".join(problems))
+            for p in problems:
+                log.warning("public IP check: %s", p)
+
+    async def check_public_ips(self) -> list[str]:
+        """Ask an echo service which public address each interface appears as."""
+        url = self.config.public_ip_check_url
+        problems: list[str] = []
+
+        async def one(i: OutIface) -> None:
+            try:
+                r = await i.client.get(url, timeout=self.config.connect_timeout + 10)
+                i.observed_public_ip = r.text.strip() if r.status_code == 200 else None
+                if i.observed_public_ip is None:
+                    problems.append(f"{i.name}: {url} answered {r.status_code}")
+            except httpx.HTTPError as e:
+                problems.append(f"{i.name}: {type(e).__name__} reaching {url}")
+
+        await asyncio.gather(*(one(i) for i in self.ifaces))
+        seen: dict[str, str] = {}
+        for i in self.ifaces:
+            ip = i.observed_public_ip
+            if ip is None:
+                continue
+            if i.public_ip and ip != i.public_ip:
+                problems.append(f"{i.name}: appears as {ip}, configured public_ip is {i.public_ip}")
+            if ip in seen:
+                problems.append(f"{i.name} and {seen[ip]} both appear as {ip}: they would not spread load")
+            seen.setdefault(ip, i.name)
+        return problems
+
+    async def close(self) -> None:
+        for i in self.ifaces:
+            if i.client is not None:
+                await i.client.aclose()
+
+    # -- scheduling --------------------------------------------------------------------
+    def _st(self, host: str, iface: OutIface) -> _HostIfaceState:
+        key = (host, iface.name)
+        st = self._state.get(key)
+        if st is None:
+            st = self._state[key] = _HostIfaceState()
+        return st
+
+    def _condition(self, host: str) -> asyncio.Condition:
+        c = self._cond.get(host)
+        if c is None:
+            c = self._cond[host] = asyncio.Condition()
+        return c
+
+    async def acquire(self, host: str, limits: Limits, tried: set[str]) -> OutIface:
+        """Wait for an interface that may send to ``host`` now, and claim a slot on it."""
+        cond = self._condition(host)
+        while True:
+            now = time.monotonic()
+            cands = [i for i in self.ifaces if i.name not in tried]
+            if not cands:
+                raise AllInterfacesResting(0.0)
+            awake = [i for i in cands if self._st(host, i).rest_until <= now]
+            if not awake:
+                raise AllInterfacesResting(min(self._st(host, i).rest_until for i in cands) - now)
+            free = [i for i in awake if self._st(host, i).inflight < limits.concurrency]
+            if free:
+                def rank(i: OutIface) -> tuple:
+                    st = self._st(host, i)
+                    wait = max(0.0, st.last_start + limits.interval - now)
+                    return (st.inflight / i.weight, wait, st.last_start)
+
+                best = min(free, key=rank)
+                st = self._st(host, best)
+                wait = st.last_start + limits.interval - now
+                if wait <= 0:
+                    st.inflight += 1
+                    st.last_start = now
+                    st.sent += 1
+                    best.requests += 1
+                    return best
+                await asyncio.sleep(wait)
+                continue
+            async with cond:
+                try:
+                    await asyncio.wait_for(cond.wait(), timeout=1.0)
+                except TimeoutError:
+                    pass
+
+    async def release(self, host: str, iface: OutIface) -> None:
+        st = self._st(host, iface)
+        st.inflight = max(0, st.inflight - 1)
+        cond = self._condition(host)
+        async with cond:
+            cond.notify_all()
+
+    def rest(self, host: str, iface: OutIface, seconds: float) -> None:
+        st = self._st(host, iface)
+        st.rest_until = max(st.rest_until, time.monotonic() + seconds)
+
+    # -- HTTP --------------------------------------------------------------------------
+    def _target(self, url: str) -> str:
+        """Apply upstream_override (testing only)."""
+        if not self.config.upstream_override:
+            return url
+        parts = urlsplit(url)
+        base = self.config.upstream_override.get((parts.hostname or "").lower())
+        if not base:
+            return url
+        b = urlsplit(base)
+        return urlunsplit((b.scheme, b.netloc, parts.path, parts.query, ""))
+
+    async def _send(self, iface: OutIface, method: str, url: str, headers: list[tuple[str, str]],
+                    body: bytes | None, host: str) -> UpstreamResponse:
+        fwd = [(k, v) for k, v in headers if k.lower() not in DROP_REQUEST]
+        req = iface.client.build_request(method, self._target(url), headers=fwd, content=body or None)
+        resp = await iface.client.send(req, stream=True)
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > self.config.max_body:
+                    raise UpstreamError(f"answer from {host} is larger than cache.max_body", 502)
+                chunks.append(chunk)
+        finally:
+            await resp.aclose()
+        out_headers = [(k, v) for k, v in resp.headers.multi_items() if k.lower() not in DROP_RESPONSE]
+        return UpstreamResponse(resp.status_code, resp.reason_phrase or "", out_headers, b"".join(chunks),
+                                iface.name, host)
+
+    async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
+                      limits: Limits) -> UpstreamResponse:
+        host = (urlsplit(url).hostname or "").lower()
+        tried: set[str] = set()
+        last_429: UpstreamResponse | None = None
+        last_error: Exception | None = None
+        while True:
+            try:
+                iface = await self.acquire(host, limits, tried)
+            except AllInterfacesResting as e:
+                if last_429 is not None:
+                    return last_429
+                if last_error is not None:
+                    raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
+                return _resting_answer(host, e.retry_after)
+            tried.add(iface.name)
+            try:
+                resp = await self._send(iface, method, url, headers, body, host)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                iface.errors += 1
+                last_error = e
+                self.rest(host, iface, CONNECT_FAILURE_COOLDOWN)
+                log.info("%s via %s: %s; trying another interface", host, iface.name, type(e).__name__)
+                continue
+            except httpx.TimeoutException as e:
+                iface.errors += 1
+                raise UpstreamError(f"{host}: no answer in time ({type(e).__name__})", 504) from e
+            except httpx.HTTPError as e:
+                iface.errors += 1
+                raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
+            finally:
+                await self.release(host, iface)
+            if resp.status == 429:
+                iface.rate_limited += 1
+                self._st(host, iface).rate_limited += 1
+                wait = retry_after_seconds(resp.header("retry-after"), self.config.default_cooldown)
+                self.rest(host, iface, wait)
+                log.info("%s rate-limited %s for %.0fs; trying another interface", host, iface.name, wait)
+                last_429 = resp
+                continue
+            return resp
+
+    # -- raw TCP (WHOIS) ---------------------------------------------------------------
+    async def open_tcp(self, iface: OutIface, host: str, port: int, timeout: float):
+        """Connect to host:port from the interface's address (and device, if configured)."""
+        target_host, target_port = host, port
+        override = self.config.upstream_override.get(host.lower())
+        if override:
+            o = urlsplit(override if "://" in override else f"tcp://{override}")
+            target_host, target_port = o.hostname, o.port or port
+        loop = asyncio.get_running_loop()
+        infos = await loop.getaddrinfo(target_host, target_port, type=socket.SOCK_STREAM)
+        if iface.address:
+            fam = socket.AF_INET6 if ":" in iface.address else socket.AF_INET
+            infos = [i for i in infos if i[0] == fam] or infos
+        last: Exception | None = None
+        for family, stype, proto, _, addr in infos:
+            sock = socket.socket(family, stype, proto)
+            try:
+                sock.setblocking(False)
+                for level, opt, val in iface.socket_options():
+                    sock.setsockopt(level, opt, val)
+                if iface.address:
+                    sock.bind((iface.address, 0))
+                await asyncio.wait_for(loop.sock_connect(sock, addr), timeout)
+                return await asyncio.open_connection(sock=sock)
+            except (OSError, TimeoutError) as e:
+                sock.close()
+                last = e
+        raise UpstreamError(f"{host}:{port}: cannot connect ({last})")
+
+    # -- reporting ---------------------------------------------------------------------
+    def stats(self) -> dict:
+        now = time.monotonic()
+        resting = {}
+        for (host, name), st in self._state.items():
+            if st.rest_until > now:
+                resting.setdefault(host, {})[name] = round(st.rest_until - now, 1)
+        return {
+            "interfaces": [
+                {"name": i.name, "address": i.address, "public_ip": i.observed_public_ip or i.public_ip,
+                 "requests": i.requests, "rate_limited": i.rate_limited, "errors": i.errors}
+                for i in self.ifaces
+            ],
+            "resting": resting,
+        }
+
+
+def _resting_answer(host: str, retry_after: float) -> UpstreamResponse:
+    secs = max(1, int(retry_after + 0.999))
+    body = f"sourcecache: every outbound interface is rate-limited by {host}; retry in {secs}s\n".encode()
+    return UpstreamResponse(503, "Service Unavailable",
+                            [("Retry-After", str(secs)), ("Content-Type", "text/plain")], body, "", host)

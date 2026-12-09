@@ -1,0 +1,247 @@
+# Built-in defaults. A configuration file is merged over this one: its sections
+# replace these, except `sources`, which merge by name (see docs/README.md).
+#
+# Every source here is one the tools use WITHOUT an API key. Requests that
+# carry credentials (Authorization or Cookie headers, or key/token query
+# parameters) to these hosts are still forwarded through the outbound
+# interfaces, but never cached.
+#
+# Order matters: a request belongs to the first source whose hosts and paths
+# match it.
+#
+# TTLs are upper bounds. The stored lifetime is the shortest of: the source's
+# ttl (negative_ttl for "not found" answers), the answer's own TTL (HTTP
+# Cache-Control/Expires; DNS record TTLs), and cache.max_ttl (at most 30d).
+# Nothing is ever served after it expires; expired rows are pruned.
+
+listen:
+  proxy: 127.0.0.1:3128     # HTTP proxy for HTTPS_PROXY / HTTP_PROXY
+  admin: 127.0.0.1:8099     # stats, purge, CA certificate
+  # tls: 127.0.0.1:443      # direct TLS for hostname overrides (/etc/hosts, hostAliases); host from SNI
+
+ca:
+  cert: ca/sourcecache-ca.pem
+  key: ca/sourcecache-ca.key
+
+database:
+  path: sourcecache.sqlite
+
+cache:
+  max_ttl: 30d              # hard ceiling; cannot be raised above 30d
+  prune_interval: 10m       # how often expired answers are deleted
+  max_body: 512MiB          # larger answers are relayed but not stored
+  honor_upstream_ttl: true  # a shorter Cache-Control max-age / Expires lowers the TTL
+
+outbound:
+  interfaces: []            # empty: one pseudo-interface using the system's default route
+  public_ip_check:
+    url: https://checkip.amazonaws.com/
+    enforce: true           # refuse to start if two interfaces share a public IP or one differs from public_ip
+  connect_timeout: 15s
+  read_timeout: 120s
+  default_cooldown: 60s     # how long an interface rests for a host after a 429 without Retry-After
+  default_limits: {concurrency: 4, interval: 0s}
+
+passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (direct) or refuse (reject)
+
+whois:
+  listeners: []             # e.g. - {listen: 127.10.0.43:43, server: whois.verisign-grs.com}
+  ttl: 1d
+  negative_ttl: 1h
+  timeout: 30s
+  limits: {concurrency: 1, interval: 1s}
+  rate_limit_patterns:
+    - '(?i)limit exceeded'
+    - '(?i)too many (requests|queries|connections)'
+    - '(?i)query rate'
+    - '(?i)exceeded (the )?(maximum|allowed|query)'
+    - '(?i)try again (later|after)'
+    - '(?i)quota'
+    - '(?i)access (denied|restricted|has been blocked)'
+  no_match_patterns:
+    - '(?im)^\s*no match'
+    - '(?im)^\s*not found'
+    - '(?im)^\s*no (data|entries|object|information) found'
+    - '(?im)^\s*domain not found'
+    - '(?im)^\s*status:\s*(free|available)'
+
+sources:
+  # ---------------------------------------------------------------- certificates
+  - name: crtsh                       # domainfinder, dnschecker, mailchecker, hypermass
+    hosts: [crt.sh]
+    ttl: 3d
+    validate: json_array              # crt.sh sometimes answers 200 with an HTML error page
+    limits: {concurrency: 2, interval: 1s}
+
+  - name: certspotter                 # dnschecker, hypermass (key optional; keyed requests are not cached)
+    hosts: [api.certspotter.com]
+    ttl: 1d
+    validate: json_array
+    limits: {concurrency: 1, interval: 1s}
+
+  # ---------------------------------------------------------------- registration data
+  - name: iana                        # RDAP bootstrap files (structurefinder, domainfinder, hypermass); TLD list (domainfinder)
+    hosts: [data.iana.org]
+    ttl: 7d
+    limits: {concurrency: 2, interval: 0s}
+
+  - name: rdap_ip                     # domainfinder, mailchecker, hypermass
+    hosts: &rdap_hosts [rdap.org, '*rdap*', pubapi.registry.google]
+    paths: ['*/ip/*', '*/autnum/*']
+    ttl: 7d
+    negative_ttl: 1h
+    validate: rdap
+    limits: {concurrency: 3, interval: 150ms}
+    host_limits:
+      rdap.org: {concurrency: 2, interval: 500ms}
+
+  - name: rdap_domain                 # all five tools (also entity and nameserver lookups)
+    hosts: *rdap_hosts
+    ttl: 1d
+    negative_ttl: 1h                  # dnschecker treats an unregistered domain as a takeover risk
+    validate: rdap
+    limits: {concurrency: 3, interval: 150ms}
+    host_limits:
+      rdap.org: {concurrency: 2, interval: 500ms}
+
+  - name: gleif                       # structurefinder, domainfinder, hypermass
+    hosts: [api.gleif.org]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 1, interval: 1050ms}   # about 60 requests a minute
+
+  # ---------------------------------------------------------------- DNS over HTTPS
+  - name: doh                         # domainfinder, dnschecker, mailchecker (--dns doh and fallbacks)
+    hosts: [dns.google, cloudflare-dns.com]
+    paths: ['/resolve*', '/dns-query*']
+    ttl: 1d                           # each answer lives no longer than its records' TTL
+    negative_ttl: 5m                  # NXDOMAIN / NODATA: SOA minimum, at most this
+    validate: doh                     # SERVFAIL and refused answers are not stored
+    cache_post: true                  # RFC 8484 POSTs are keyed on the query (ID ignored)
+    limits: {concurrency: 8, interval: 0s}
+
+  # ---------------------------------------------------------------- subdomain and passive-DNS lists
+  - name: subdomain_center            # dnschecker, hypermass
+    hosts: [api.subdomain.center]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 1, interval: 2s}
+
+  - name: hackertarget                # domainfinder (findshareddns, reverseiplookup), hypermass (hostsearch)
+    hosts: [api.hackertarget.com]
+    ttl: 7d
+    reject_body: ['(?i)^\s*error', '(?i)api count exceeded', '(?i)increase quota']
+    limits: {concurrency: 1, interval: 1500ms}
+
+  - name: commoncrawl                 # hypermass
+    hosts: [index.commoncrawl.org]
+    ttl: 1d
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: grepapp                     # hypermass
+    hosts: [grep.app]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: thc                         # hypermass (ip.thc.org subdomains, CNAMEs, reverse DNS)
+    hosts: [ip.thc.org]
+    ttl: 1d
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: dnshistory                  # hypermass (scrape)
+    hosts: [dnshistory.org]
+    ttl: 7d
+    limits: {concurrency: 1, interval: 2s}
+
+  - name: rapiddns                    # hypermass (scrape)
+    hosts: [rapiddns.io]
+    ttl: 1d
+    limits: {concurrency: 1, interval: 2s}
+
+  - name: sitedossier                 # hypermass (scrape, plain HTTP)
+    hosts: [www.sitedossier.com]
+    ttl: 7d
+    limits: {concurrency: 1, interval: 2s}
+
+  - name: ipverse                     # hypermass (ASN prefix lists on GitHub)
+    hosts: [raw.githubusercontent.com]
+    paths: ['/ipverse/*']
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 2, interval: 0s}
+
+  # ---------------------------------------------------------------- organisation data
+  - name: sec_archives                # structurefinder, domainfinder: filed documents never change
+    hosts: [www.sec.gov]
+    paths: ['/Archives/*']
+    ttl: 30d
+    limits: {concurrency: 2, interval: 150ms}   # SEC allows 10 requests a second per client
+
+  - name: sec                         # structurefinder, domainfinder
+    hosts: [www.sec.gov, data.sec.gov, efts.sec.gov]
+    ttl: 1d
+    limits: {concurrency: 2, interval: 150ms}
+
+  - name: wikidata                    # structurefinder, domainfinder
+    hosts: [query.wikidata.org, www.wikidata.org]
+    ttl: 7d
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: entra                       # structurefinder, domainfinder (tenant discovery only)
+    hosts: [login.microsoftonline.com]
+    paths: ['/*/.well-known/openid-configuration*', '/*/v2.0/.well-known/openid-configuration*']
+    ttl: 1d
+    negative_ttl: 1h
+    negative_status: [400]            # an unknown domain is answered with 400 (AADSTS90002)
+    validate: json
+    limits: {concurrency: 4, interval: 0s}
+
+  - name: fdic                        # structurefinder
+    hosts: [api.fdic.gov]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 2, interval: 250ms}
+
+  - name: cms                         # structurefinder
+    hosts: [data.cms.gov]
+    ttl: 7d
+    validate: json
+    limits: {concurrency: 2, interval: 250ms}
+
+  - name: propublica                  # structurefinder (nonprofit search)
+    hosts: [projects.propublica.org]
+    paths: ['/nonprofits/api/*']
+    ttl: 7d
+    validate: json
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: irs990                      # structurefinder: filed Form 990 XML never changes
+    hosts: [apps.irs.gov]
+    paths: ['/pub/epostcard/990/*']
+    ttl: 30d
+    limits: {concurrency: 2, interval: 250ms}
+
+  - name: brreg                       # structurefinder (Norwegian company register)
+    hosts: [data.brreg.no]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 2, interval: 250ms}
+
+  - name: brokercheck                 # structurefinder (FINRA)
+    hosts: [api.brokercheck.finra.org]
+    ttl: 1d
+    validate: json
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: fcc_uls                     # structurefinder (weekly ownership file, ~7 MB)
+    hosts: [data.fcc.gov]
+    paths: ['/download/pub/uls/*']
+    ttl: 7d
+    limits: {concurrency: 1, interval: 1s}
+
+  - name: pudl                        # structurefinder (FERC Form 1 database, optional)
+    hosts: [s3.us-west-2.amazonaws.com]
+    paths: ['/pudl.catalyst.coop/*']
+    ttl: 7d
+    limits: {concurrency: 1, interval: 0s}

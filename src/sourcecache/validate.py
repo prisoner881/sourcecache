@@ -1,0 +1,89 @@
+"""Which answers are worth storing. Errors dressed up as successes are not."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+
+from . import ttl as ttlmod
+from .config import Source
+
+FULL_PARSE_LIMIT = 16 * 2**20  # bigger JSON bodies get a structural check only
+
+
+@dataclass
+class Verdict:
+    store: bool
+    negative: bool = False  # a "not found" answer: kept for negative_ttl only
+    reason: str = ""
+    stated_ttl: float | None = None  # a TTL from the body itself (DNS records)
+
+
+def _json_shape(body: bytes, want: str) -> str:
+    """'' if the body is JSON of the wanted shape (object, array or either), else why not."""
+    text = body.strip()
+    if not text:
+        return "empty body"
+    opener, closer = text[:1], text[-1:]
+    if want == "array" and (opener, closer) != (b"[", b"]"):
+        return "not a JSON array"
+    if want == "object" and (opener, closer) != (b"{", b"}"):
+        return "not a JSON object"
+    if want == "any" and (opener, closer) not in ((b"[", b"]"), (b"{", b"}")) and opener not in b'"0123456789-tfn':
+        return "not JSON"
+    if len(text) <= FULL_PARSE_LIMIT:
+        try:
+            json.loads(text)
+        except ValueError:
+            return "invalid JSON"
+    return ""
+
+
+def _rdap(body: bytes) -> str:
+    why = _json_shape(body, "object")
+    if why:
+        return why
+    if len(body) > FULL_PARSE_LIMIT:
+        return ""
+    doc = json.loads(body)
+    if "errorCode" in doc and "objectClassName" not in doc:
+        return f"RDAP error {doc.get('errorCode')}"
+    if not any(k in doc for k in ("objectClassName", "rdapConformance", "services")):
+        return "not an RDAP record"
+    return ""
+
+
+def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> Verdict:
+    """Decide whether an upstream answer may be stored. ``headers`` keys are lower case."""
+    if status not in source.cache_status:
+        return Verdict(False, reason=f"status {status} is not cached")
+    if 300 <= status < 400:
+        if "location" not in headers:
+            return Verdict(False, reason=f"redirect {status} without Location")
+        return Verdict(True)
+    if status in source.negative_status:
+        return Verdict(True, negative=True)
+
+    head = body[:4096].decode("utf-8", "replace")
+    for pat in source.reject_body:
+        if pat.search(head):
+            return Verdict(False, reason=f"error text in body ({pat.pattern})")
+
+    kind = source.validate
+    if kind == "any":
+        return Verdict(True)
+    if kind == "json":
+        why = _json_shape(body, "any")
+    elif kind == "json_array":
+        why = _json_shape(body, "array")
+    elif kind == "rdap":
+        why = _rdap(body)
+    elif kind == "doh":
+        ctype = headers.get("content-type", "").split(";")[0].strip().lower()
+        info = ttlmod.from_dns_wire(body) if ctype == "application/dns-message" else ttlmod.from_dns_json(body)
+        if not info.ok:
+            return Verdict(False, reason=info.reason)
+        return Verdict(True, negative=info.negative, stated_ttl=info.ttl)
+    else:  # config.py rejects unknown kinds; be safe anyway
+        why = f"unknown validator {kind}"
+    return Verdict(not why, reason=why)

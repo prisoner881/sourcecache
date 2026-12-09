@@ -1,12 +1,179 @@
 # sourcecache
 
-A shared, persistent cache for the rate-limited public sources (crt.sh, RDAP, WHOIS, GLEIF, IANA RDAP bootstrap) used by structurefinder, domainfinder, dnschecker, mailchecker and hypermass. The tools reach it through proxy settings and hostname overrides, with no code changes.
+A shared cache for the rate-limited public sources used by structurefinder, domainfinder, dnschecker, mailchecker and hypermass. The tools reach it through proxy settings or hostname overrides, with no code changes.
 
-Status: design only; nothing is built yet.
+sourcecache answers repeated questions from its cache and spreads the rest across a list of outbound network interfaces. It caches every source the tools use without an API key: crt.sh, RDAP, WHOIS, GLEIF, IANA, DNS over HTTPS, SEC, Wikidata and 20 more ([SOURCES.md](SOURCES.md)).
+
+Version: see [CHANGELOG.md](CHANGELOG.md). Status: 0.0.1, first release. Tested with local fake upstreams; not yet run against the live sources.
+
+```mermaid
+flowchart LR
+  subgraph tools[Tools]
+    py[structurefinder<br/>domainfinder<br/>dnschecker<br/>mailchecker]
+    hm[hypermass]
+  end
+  py -- HTTPS_PROXY --> proxy
+  hm -- hostname overrides --> tls
+  hm -- hostname overrides --> whois
+  subgraph sc[sourcecache]
+    proxy[proxy :3128]
+    tls[TLS :443]
+    whois[WHOIS :43 listeners]
+    cache[(SQLite cache)]
+    pool[outbound pool]
+  end
+  proxy --> cache
+  tls --> cache
+  whois --> cache
+  cache -- miss --> pool
+  pool --> i1[interface 1] & i2[interface 2] & i3[interface n]
+  i1 & i2 & i3 --> src[public sources]
+  proxy -. other hosts, tunnelled untouched .-> targets[everything else]
+```
+
+## Install
+
+Python 3.12 or newer (Ubuntu 26.04 LTS ships a suitable version).
+
+```bash
+git clone https://github.com/prisoner881/sourcecache && cd sourcecache
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e .            # or: pip install -e '.[dev]' for the tests
+```
+
+Or let `start-venv.sh` do it. It activates the project's virtual environment (`.venv`), creating it and installing sourcecache with the test extras the first time. Source it rather than running it, so the environment stays active in your shell:
+
+```bash
+source start-venv.sh        # from anywhere: source ~/sourcecache/start-venv.sh
+deactivate                  # to leave the venv
+```
+
+## Quick start
+
+```bash
+cp docs/sourcecache.example.yaml sourcecache.yaml   # then edit: interfaces, listeners
+sourcecache init-ca                                  # once: creates ca/sourcecache-ca.pem and .key
+sourcecache trust-bundle -o ca/trust-bundle.pem      # system CAs + sourcecache CA, for the tools
+sourcecache check-interfaces                         # each interface's public IP
+sourcecache serve
+```
+
+`sourcecache` reads `./sourcecache.yaml` when it exists; `-c FILE` names another. Paths in the file are relative to the file.
+
+## Pointing the tools at it
+
+**The four Python tools (proxy settings).** `sourcecache env --bundle <path>` prints these:
+
+```bash
+export HTTPS_PROXY=http://sourcecache-host:3128
+export HTTP_PROXY=http://sourcecache-host:3128
+export SSL_CERT_FILE=/path/to/trust-bundle.pem        # domainfinder, dnschecker, mailchecker (httpx)
+export REQUESTS_CA_BUNDLE=/path/to/trust-bundle.pem   # structurefinder (requests ignores SSL_CERT_FILE)
+```
+
+Only the cached hosts are decrypted. Every other connection (target websites, mail servers, TLS checks) is tunnelled byte for byte, so dnschecker and mailchecker still see the targets' real certificates. Tunnelled traffic leaves from the sourcecache host's default route, not through the balanced interfaces. With `passthrough: reject`, sourcecache refuses those connections instead.
+
+**hypermass (hostname overrides).** Don't set proxy variables for hypermass: its probe and crawl clients follow them too, and target probes must not go through a proxy. Instead, map the cached hostnames to the TLS listener with Kubernetes `hostAliases` (or `/etc/hosts`), and set `SSL_CERT_FILE` to the trust bundle. The listener picks the certificate from SNI and the upstream from the Host header. hypermass's RDAP plugin skips certificate checks (`InsecureSkipVerify`), so it needs no bundle.
+
+```yaml
+hostAliases:
+  - ip: 10.0.5.20                 # the sourcecache host's listen.tls address
+    hostnames: [crt.sh, rdap.org, api.gleif.org, data.iana.org, api.certspotter.com, api.subdomain.center,
+                api.hackertarget.com, index.commoncrawl.org, grep.app, ip.thc.org, rapiddns.io, dnshistory.org]
+```
+
+`sourcecache sources` lists every cached host. RDAP registry hosts (`rdap.verisign.com`, `rdap.arin.net`, …) are matched by the `*rdap*` pattern. With hostname overrides, each one hypermass uses must be listed.
+
+**WHOIS (port 43).** WHOIS ignores proxy settings and doesn't name the server in the query. So each `whois.listeners` entry stands in for one server, on an address of its own: point the server's name at that address. Servers without a listener are asked directly and aren't cached.
+
+## Outbound interfaces
+
+Every interface in `outbound.interfaces` carries traffic. For each upstream host, a request goes to the interface with the fewest requests in flight to that host, then to the one that has waited longest. That rotates evenly while each interface keeps to the source's limits on its own (`limits.concurrency` and `limits.interval` apply per host and per interface). With three interfaces, crt.sh at `interval: 1s` sees three requests a second, one from each address. `weight: 2` gives an interface twice the share.
+
+When a source answers 429 (or a WHOIS rate-limit text), that interface rests for that host for `Retry-After` (or `outbound.default_cooldown`), and the request is retried at once on another interface. If every interface is resting, the tool gets the 429, or a 503 with `Retry-After`. Connection failures fail over too. Read timeouts and 5xx errors go back to the tool unchanged, because they mean the source itself is struggling.
+
+**Routing.** Binding a source address only selects the address. Linux still routes by the main table unless each interface has its own policy route:
+
+```bash
+ip route add default via 10.20.1.1 dev vlan201 table 201
+ip rule add from 10.20.1.10 table 201
+ip route add default via 10.20.2.1 dev vlan202 table 202
+ip rule add from 10.20.2.10 table 202
+```
+
+`bind_device: true` also pins the socket to the device (`SO_BINDTODEVICE`; needs `CAP_NET_RAW`).
+
+At start-up, `serve` asks `public_ip_check.url` which public address each interface appears as. It refuses to start (`enforce: true`) if one differs from its `public_ip` or two share one, for example a firewall that maps every VLAN to the same address. `sourcecache check-interfaces` runs the same check alone.
+
+## Cache behaviour
+
+- **Lifetime.** An answer is stored for the shortest of: the source's `ttl` (`negative_ttl` for "not found"), the TTL the answer states (`Cache-Control: max-age`/`s-maxage`, `Expires`, or DNS record TTLs), and `cache.max_ttl` (at most 30 days). It is **never** served after that, even when the source is down, and the pruner deletes it within `cache.prune_interval`.
+- **What is stored.** GET answers with status 200, redirects and "not found" answers (404/410, and Entra's 400 for unknown tenants), after a per-source check. crt.sh must return a JSON array, RDAP a valid record, DoH a NOERROR or NXDOMAIN answer, and HackerTarget's quota messages are refused. 429s, 5xx errors, timeouts and rate-limit replies are never stored.
+- **Not cached.** Requests with credentials (Authorization, Cookie or API-key headers; `key`, `apikey`, `token` and similar query parameters), Range requests, methods other than GET, and paths no source covers on a cached host. They are still sent through the balanced interfaces. DoH POSTs are the one cached POST: keyed on the query, with the message ID ignored.
+- **Keys.** The normalised URL: lower-case host, default port dropped, query parameters sorted, headers ignored. `?q=x&output=json` and `?output=json&q=x` are the same request.
+- **Merging.** Identical requests in flight share one upstream fetch. A fetch carries on after the tool gives up (mailchecker waits only 20 s for crt.sh), so the next attempt is a hit.
+- **Response headers.** `X-Source-Cache: HIT|MISS|SHARED|BYPASS|ERROR; source=<name>`, plus `Age` on hits.
+- **`no-store`.** By default, `Cache-Control: no-store`/`no-cache` from a source is ignored and a positive `max-age` still shortens the TTL. Public APIs often send these headers for reasons unrelated to how long the data stays valid. `honor_no_store: true` on a source changes that.
+
+## Configuration
+
+See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaults in `src/sourcecache/data/defaults.yaml`. Keys in your file override the defaults section by section, key by key. Sources merge by `name`: name a built-in source to change any of its keys, or add `enabled: false` to drop it. New sources are matched before the built-in ones. Durations: `30d`, `12h`, `10m`, `15s`, `500ms`. Sizes: `512MiB`.
+
+| Source key | Meaning |
+|---|---|
+| `hosts` | Host patterns (`*` wildcards). CONNECTs to these hosts are decrypted. |
+| `paths` | Path patterns; empty means every path. A request belongs to the first source whose hosts and paths match. |
+| `ttl`, `negative_ttl` | Upper bounds for answers and "not found" answers. |
+| `validate` | `any`, `json`, `json_array`, `rdap`, `doh`. |
+| `reject_body` | Regular expressions; a 2xx body matching one is not stored. |
+| `negative_status` | Statuses treated as "not found" (default 404, 410). |
+| `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `host_limits` overrides for single hosts. |
+| `cache_post` | Cache POSTs keyed on their body (read-only APIs only). |
+| `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
+
+## Admin endpoint
+
+| Request | Result |
+|---|---|
+| `GET /healthz` | `ok` (never needs the token) |
+| `GET /stats` | Per source: requests, hits, misses, shared, bypassed, upstream requests, `upstream_saved`, stored entries and bytes, reasons answers weren't stored. Per interface: requests, 429s, errors. Hosts currently resting on an interface. |
+| `GET /ca.pem` | The CA certificate |
+| `POST /purge?source=…` / `host=…` / `key=<hex>` / `all=1` | Delete cached answers |
+| `POST /prune` | Delete expired answers now |
+
+With `admin.token` set, send `Authorization: Bearer <token>`.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `sourcecache serve [--no-ip-check]` | Run the cache |
+| `sourcecache init-ca` | Create the private CA (once; never overwrites) |
+| `sourcecache trust-bundle -o FILE` | Write the system CAs plus the sourcecache CA |
+| `sourcecache env --bundle FILE` | Print the proxy and certificate settings for the tools |
+| `sourcecache check-interfaces` | Show each interface's public IP and any problems |
+| `sourcecache sources` | List the cached sources, TTLs, limits and WHOIS listeners |
+| `sourcecache stats [--json]` | What the cache holds, per source (works while `serve` runs) |
+| `sourcecache prune` / `purge --source S \| --host H \| --all` | Maintenance from the command line |
+
+## Security
+
+The CA key can impersonate any host to a tool that trusts the bundle. Keep `ca/` readable only by the sourcecache user (`init-ca` creates the key with mode 0600). Give the bundle only to the tools' hosts. Per-host certificates last 7 days and exist only in memory. Credentials never reach the cache: requests that carry them are forwarded without being stored.
+
+## Tests
+
+```bash
+source start-venv.sh
+pytest
+```
+
+The end-to-end tests run sourcecache against fake upstream servers, using 127.0.0.1, 127.0.0.2 and 127.0.0.3 as three outbound interfaces. They need no network access.
 
 ## Documentation
 
 | File | Contents |
-| --- | --- |
-| [HANDOFF.md](HANDOFF.md) | Full project handoff: shared-source analysis, architecture, cache behaviour, schema, burst handling, risks, work plan, open questions |
-| [architecture.png](architecture.png) | Architecture diagram: edges, core, burst IPs |
+|---|---|
+| [CHANGELOG.md](CHANGELOG.md) | Changes per version |
+| [SOURCES.md](SOURCES.md) | Which sources each tool uses, which are cached and why |
+| [HANDOFF.md](HANDOFF.md) | Decisions, design, open questions and next steps for whoever continues |
+| [sourcecache.example.yaml](sourcecache.example.yaml) | Annotated configuration |

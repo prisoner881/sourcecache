@@ -1,0 +1,64 @@
+# sourcecache configuration example. Copy it to sourcecache.yaml and edit.
+# Every key is optional: anything left out comes from the built-in defaults
+# (src/sourcecache/data/defaults.yaml). Run 'sourcecache sources' to see the result.
+
+listen:
+  proxy: 0.0.0.0:3128           # tools set HTTPS_PROXY=http://<this host>:3128
+  admin: 127.0.0.1:8099
+  # tls: 0.0.0.0:443            # for hostname overrides (Kubernetes hostAliases), see README
+
+admin:
+  token: change-me              # required by everything but /healthz when set
+
+ca:
+  cert: ca/sourcecache-ca.pem   # created by 'sourcecache init-ca'; relative to this file
+  key: ca/sourcecache-ca.key
+
+database:
+  path: /var/lib/sourcecache/cache.sqlite
+
+cache:
+  max_ttl: 30d                  # nothing is kept longer than this (30d at most)
+  prune_interval: 10m
+  max_body: 512MiB
+  honor_upstream_ttl: true
+
+outbound:
+  # Requests are spread across all of these. Name an interface (its IPv4
+  # address is looked up) or give the address; public_ip is checked at start-up.
+  interfaces:
+    - {name: vlan201, address: 10.20.1.10, public_ip: 198.51.100.10}
+    - {name: vlan202, address: 10.20.2.10, public_ip: 203.0.113.20}
+    - {name: eth0.203}                       # sub-interface, address looked up
+    # - {name: vlan204, address: 10.20.4.10, bind_device: true, weight: 2}
+  public_ip_check:
+    url: https://checkip.amazonaws.com/
+    enforce: true
+  default_cooldown: 60s
+
+passthrough: direct             # or reject: refuse CONNECTs to hosts no source covers
+
+whois:
+  # One listener per WHOIS server; point the server's name at the listener's
+  # address with /etc/hosts or hostAliases.
+  listeners:
+    - {listen: 127.10.0.1:43, server: whois.iana.org}
+    - {listen: 127.10.0.2:43, server: whois.verisign-grs.com}
+    - {listen: 127.10.0.3:43, server: whois.pir.org}
+
+sources:
+  # Change a built-in source by naming it:
+  - name: crtsh
+    limits: {concurrency: 1, interval: 2s}
+  # Turn one off:
+  # - name: pudl
+  #   enabled: false
+  # Add a new keyless source (new sources are matched before the built-in ones):
+  # - name: example
+  #   hosts: [api.example.org]
+  #   paths: ['/v1/*']
+  #   ttl: 1d
+  #   negative_ttl: 1h
+  #   validate: json            # any | json | json_array | rdap | doh
+  #   reject_body: ['(?i)rate limit']
+  #   limits: {concurrency: 2, interval: 500ms}

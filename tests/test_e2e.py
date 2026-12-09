@@ -1,0 +1,336 @@
+"""End to end: tools' requests through the proxy, the TLS listener and WHOIS listeners."""
+
+import asyncio
+import contextlib
+import json
+import ssl
+import time
+
+import dns.message
+import httpx
+import pytest
+
+from sourcecache import certs, config
+from sourcecache.app import App
+
+from .conftest import free_port
+
+LOOPS = ["127.0.0.1", "127.0.0.2", "127.0.0.3"]
+FAST = {"concurrency": 4, "interval": 0}
+
+
+@contextlib.asynccontextmanager
+async def running(tmp_path, upstream, whois=None, extra=None):
+    certs.create_ca(tmp_path / "ca.pem", tmp_path / "ca.key")
+    ports = {"proxy": free_port(), "admin": free_port(), "tls": free_port(), "whois": free_port()}
+    base = f"http://127.0.0.1:{upstream.port}"
+    raw = {
+        "listen": {"proxy": f"127.0.0.1:{ports['proxy']}", "admin": f"127.0.0.1:{ports['admin']}",
+                   "tls": f"127.0.0.1:{ports['tls']}"},
+        "ca": {"cert": "ca.pem", "key": "ca.key"},
+        "database": {"path": "cache.sqlite"},
+        "outbound": {"interfaces": [{"name": f"lo{i}", "address": a} for i, a in enumerate(LOOPS)],
+                     "public_ip_check": {"url": None}, "read_timeout": "5s"},
+        "sources": [{"name": n, "limits": FAST} for n in ("crtsh", "rdap_domain", "doh", "sitedossier")],
+        "upstream_override": {h: base for h in ("crt.sh", "rdap.org", "dns.google", "www.sitedossier.com")},
+    }
+    if whois is not None:
+        raw["whois"] = {"listeners": [{"listen": f"127.0.0.1:{ports['whois']}", "server": "whois.test"}],
+                        "limits": FAST, "timeout": "5s"}
+        raw["upstream_override"]["whois.test"] = f"127.0.0.1:{whois.server_address[1]}"
+    for k, v in (extra or {}).items():
+        raw[k] = v
+    cfg = config.parse(raw, base_dir=tmp_path)
+    app = App(cfg, check_public_ips=False)
+    await app.start()
+    ctx = ssl.create_default_context(cafile=str(tmp_path / "ca.pem"))
+    client = httpx.AsyncClient(proxy=f"http://127.0.0.1:{ports['proxy']}", verify=ctx, timeout=10)
+    try:
+        yield app, client, ports, ctx
+    finally:
+        await client.aclose()
+        await app.stop()
+
+
+async def sql(app, query, one=False):
+    """Query the cache database on the store's own thread."""
+    def q():
+        cur = app.store._conn().execute(query)
+        return cur.fetchone() if one else cur.fetchall()
+    return await app.store._run(q)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_second_request_is_a_hit_and_query_order_is_ignored(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            r1 = await c.get("https://crt.sh/?q=%25.example.com&output=json&exclude=expired")
+            r2 = await c.get("https://crt.sh/?exclude=expired&q=%25.example.com&output=json")
+            assert r1.status_code == r2.status_code == 200
+            assert r1.headers["x-source-cache"].startswith("MISS")
+            assert r2.headers["x-source-cache"] == "HIT; source=crtsh"
+            assert r1.json() == r2.json()
+            assert upstream.count("example.com") == 1
+            stats = await app.service.stats()
+            assert stats["sources"]["crtsh"]["hits"] == 1 and stats["sources"]["crtsh"]["upstream_saved"] == 1
+
+    run(t())
+
+
+def test_identical_requests_in_flight_share_one_fetch(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            rs = await asyncio.gather(*(c.get("https://crt.sh/?q=shared&output=json&slow=0.5") for _ in range(5)))
+            assert all(r.status_code == 200 for r in rs)
+            assert upstream.count("shared") == 1
+            states = sorted(r.headers["x-source-cache"].split(";")[0] for r in rs)
+            assert states == ["MISS", "SHARED", "SHARED", "SHARED", "SHARED"]
+
+    run(t())
+
+
+def test_load_is_spread_across_every_interface(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            await asyncio.gather(*(c.get(f"https://crt.sh/?q=spread{i}&output=json") for i in range(9)))
+            assert upstream.addresses("spread") == {a: 3 for a in LOOPS}
+
+    run(t())
+
+
+def test_rate_limited_interface_fails_over_and_rests(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            # the upstream refuses 127.0.0.1 only
+            for i in range(4):
+                r = await c.get(f"https://crt.sh/?q=rl{i}&output=json&ratelimit_from=127.0.0.1")
+                assert r.status_code == 200, r.text
+            seen = upstream.addresses("rl")
+            assert seen["127.0.0.1"] == 1  # asked once, then rested for Retry-After
+            assert seen["127.0.0.2"] + seen["127.0.0.3"] == 4
+            stats = app.pool.stats()
+            assert "crt.sh" in stats["resting"] and "lo0" in stats["resting"]["crt.sh"]
+
+    run(t())
+
+
+def test_every_interface_rate_limited_returns_429(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra={"outbound": {
+                "interfaces": [{"name": "lo0", "address": "127.0.0.1"}], "public_ip_check": {"url": None}}}) \
+                as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=all&output=json&ratelimit_from=127.0.0.1")
+            assert r.status_code == 429
+            r = await c.get("https://crt.sh/?q=all2&output=json")
+            assert r.status_code == 503 and int(r.headers["retry-after"]) > 0  # resting, not asked again
+            assert upstream.count("all2") == 0
+
+    run(t())
+
+
+def test_answers_expire_and_are_pruned(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            url = "https://crt.sh/?q=short&output=json&maxage=1"
+            await c.get(url)
+            assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
+            await asyncio.sleep(1.2)
+            r = await c.get(url)  # the answer said max-age=1: never served after that
+            assert r.headers["x-source-cache"].startswith("MISS")
+            assert upstream.count("short") == 2
+            await asyncio.sleep(1.2)
+            assert await app.service.prune() == 1
+            assert "crtsh" not in await app.store.stats()
+
+    run(t())
+
+
+def test_ttl_never_exceeds_source_ttl_or_30_days(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            await c.get("https://crt.sh/?q=long&output=json&maxage=99999999")
+            rows = await sql(app, "SELECT expires_at - fetched_at FROM cache_entry")
+            assert abs(rows[0][0] - 3 * 86400) < 1  # crtsh ttl 3d wins over the answer's 3 years
+
+    run(t())
+
+
+def test_error_pages_and_credentials_are_not_cached(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            for _ in range(2):
+                assert (await c.get("https://crt.sh/?q=bad&output=json&html=1")).status_code == 200
+            assert upstream.count("bad") == 2
+            for _ in range(2):
+                r = await c.get("https://crt.sh/?q=keyed&output=json", headers={"Authorization": "Bearer s3cret"})
+                assert r.headers["x-source-cache"] == "BYPASS"
+            assert upstream.count("keyed") == 2
+            rows = await sql(app, "SELECT request, headers FROM cache_entry", False)
+            assert not any("s3cret" in r[0] + r[1] for r in rows)
+            stats = await app.service.stats()
+            assert stats["sources"]["crtsh"]["not_stored"] == {"not a JSON array": 2}
+
+    run(t())
+
+
+def test_fetch_completes_after_the_tool_gives_up(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            with pytest.raises(httpx.ReadTimeout):
+                await c.get("https://crt.sh/?q=giveup&output=json&slow=0.8", timeout=0.3)
+            await asyncio.sleep(1.0)
+            r = await c.get("https://crt.sh/?q=giveup&output=json&slow=0.8")
+            assert r.headers["x-source-cache"].startswith("HIT")
+            assert upstream.count("giveup") == 1
+
+    run(t())
+
+
+def test_rdap_not_found_is_cached_briefly(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            for _ in range(2):
+                r = await c.get("https://rdap.org/domain/missing.test")
+                assert r.status_code == 404
+            assert upstream.count("missing.test") == 1
+            row = await sql(app, "SELECT negative, expires_at - fetched_at FROM cache_entry", True)
+            assert row[0] == 1 and abs(row[1] - 3600) < 1
+
+    run(t())
+
+
+def test_gzip_answers_are_stored_decoded(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            r1 = await c.get("https://crt.sh/?q=gz&output=json&gzip=1")
+            r2 = await c.get("https://crt.sh/?q=gz&output=json&gzip=1")
+            assert r1.json() == r2.json() and "content-encoding" not in r2.headers
+
+    run(t())
+
+
+def test_doh_post_is_cached_and_answers_carry_the_callers_id(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            ids = []
+            for qid in (1111, 2222):
+                q = dns.message.make_query("example.com", "A")
+                q.id = qid
+                r = await c.post("https://dns.google/dns-query", content=q.to_wire(),
+                                 headers={"content-type": "application/dns-message"})
+                ids.append(dns.message.from_wire(r.content).id)
+            assert ids == [1111, 2222]
+            assert upstream.count("/dns-query") == 1
+            row = await sql(app, "SELECT expires_at - fetched_at FROM cache_entry", True)
+            assert abs(row[0] - 300) < 1  # the record's TTL, not the source's 1d
+
+    run(t())
+
+
+def test_plain_http_sources(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            for _ in range(2):
+                r = await c.get("http://www.sitedossier.com/parentdomain/example.com/1")
+                assert r.status_code == 200
+            assert upstream.count("parentdomain") == 1
+
+    run(t())
+
+
+def test_other_hosts_are_tunnelled_untouched(tmp_path, upstream):
+    async def echo(reader, writer):
+        writer.write(await reader.read(100))
+        await writer.drain()
+        writer.close()
+
+    async def t():
+        srv = await asyncio.start_server(echo, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        async with running(tmp_path, upstream) as (app, c, ports, _):
+            r, w = await asyncio.open_connection("127.0.0.1", ports["proxy"])
+            w.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+            assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+            w.write(b"ping")
+            assert await r.read(100) == b"ping"
+            w.close()
+        srv.close()
+
+    run(t())
+
+
+def test_tls_listener_for_hostname_overrides(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, ports, ctx):
+            for _ in range(2):
+                r, w = await asyncio.open_connection("127.0.0.1", ports["tls"], ssl=ctx, server_hostname="crt.sh")
+                w.write(b"GET /?q=viatls&output=json HTTP/1.1\r\nHost: crt.sh\r\nConnection: close\r\n\r\n")
+                data = await r.read()
+                w.close()
+                assert data.startswith(b"HTTP/1.1 200")
+            assert b"HIT" in data
+            assert upstream.count("viatls") == 1
+
+    run(t())
+
+
+def test_whois_listener(tmp_path, upstream, whois_upstream):
+    async def ask(port, q):
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(q.encode() + b"\r\n")
+        data = await r.read()
+        w.close()
+        return data
+
+    async def t():
+        async with running(tmp_path, upstream, whois=whois_upstream) as (app, c, ports, _):
+            a1 = await ask(ports["whois"], "example.com")
+            a2 = await ask(ports["whois"], "EXAMPLE.COM")
+            assert a1 == a2 and b"Domain Name: EXAMPLE.COM" in a1
+            assert len(whois_upstream.log) == 1
+            # rate-limit text from 127.0.0.1 moves the query to another interface; never stored
+            ans = await ask(ports["whois"], "limited")
+            assert b"Domain Name: LIMITED" in ans
+            assert [c for c, d in whois_upstream.log if d.strip() == b"limited"][-1] != "127.0.0.1"
+            neg = await ask(ports["whois"], "nomatch.test")
+            assert b"No match" in neg
+            row = await sql(app, "SELECT negative, expires_at - fetched_at FROM cache_entry WHERE request LIKE '%nomatch%'", True)
+            assert row[0] == 1 and abs(row[1] - 3600) < 1
+
+    run(t())
+
+
+def test_admin_endpoint(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra={"admin": {"token": "tok"}}) as (app, c, ports, _):
+            await c.get("https://crt.sh/?q=adm&output=json")
+            a = httpx.AsyncClient(base_url=f"http://127.0.0.1:{ports['admin']}")
+            assert (await a.get("/healthz")).text == "ok\n"
+            assert (await a.get("/stats")).status_code == 401
+            h = {"Authorization": "Bearer tok"}
+            stats = (await a.get("/stats", headers=h)).json()
+            assert stats["sources"]["crtsh"]["stored_entries"] == 1
+            assert {i["name"] for i in stats["interfaces"]} == {"lo0", "lo1", "lo2"}
+            assert (await a.get("/ca.pem", headers=h)).content.startswith(b"-----BEGIN CERTIFICATE")
+            assert (await a.post("/purge", headers=h)).status_code == 400
+            assert (await a.post("/purge?source=crtsh", headers=h)).json() == {"deleted": 1}
+            assert (await a.post("/prune", headers=h)).json() == {"deleted": 0}
+            await a.aclose()
+
+    run(t())
+
+
+def test_uncached_paths_on_a_cached_host_are_forwarded(tmp_path, upstream):
+    async def t():
+        extra_override = {"login.microsoftonline.com": f"http://127.0.0.1:{upstream.port}"}
+        async with running(tmp_path, upstream) as (app, c, *_):
+            app.config.upstream_override.update(extra_override)
+            for _ in range(2):
+                r = await c.get("https://login.microsoftonline.com/common/discovery/keys")
+                assert r.status_code == 200 and r.headers["x-source-cache"] == "BYPASS"
+            assert upstream.count("/common/discovery") == 2
+
+    run(t())

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.env
+.pytest_cache/
+# local state: cache database (and SQLite's WAL side files), CA key
+*.sqlite*
+ca/
+sourcecache.yaml

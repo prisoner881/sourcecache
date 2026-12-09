@@ -1,0 +1,141 @@
+"""Fake upstream servers and a running sourcecache for end-to-end tests.
+
+Three loopback addresses (127.0.0.1-3) stand in for three outbound
+interfaces; the fake upstreams record which address each request came from.
+"""
+
+import json
+import socket
+import socketserver
+import threading
+import time
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import dns.message
+import dns.rrset
+import pytest
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Upstream:
+    """Records every request: (client address, method, path, query)."""
+
+    def __init__(self):
+        self.log: list[tuple[str, str, str, str]] = []
+        self.lock = threading.Lock()
+
+    def count(self, path_part: str = "") -> int:
+        with self.lock:
+            return sum(1 for e in self.log if path_part in e[2] + "?" + e[3])
+
+    def addresses(self, path_part: str = "") -> Counter:
+        with self.lock:
+            return Counter(e[0] for e in self.log if path_part in e[2] + "?" + e[3])
+
+
+def make_handler(up: Upstream):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def _send(self, status, body: bytes, ctype="application/json", extra=()):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _common(self, body_in: bytes):
+            parts = urlsplit(self.path)
+            q = {k: v[-1] for k, v in parse_qs(parts.query).items()}
+            client = self.client_address[0]
+            with up.lock:
+                up.log.append((client, self.command, parts.path, parts.query))
+            if "slow" in q:
+                time.sleep(float(q["slow"]))
+            if q.get("ratelimit_from") == client:
+                return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if parts.path == "/dns-query" and self.command == "POST":
+                qm = dns.message.from_wire(body_in)
+                r = dns.message.make_response(qm)
+                r.answer.append(dns.rrset.from_text(qm.question[0].name, 300, "IN", "A", "192.0.2.7"))
+                return self._send(200, r.to_wire(), "application/dns-message")
+            if parts.path.startswith("/domain/"):
+                if parts.path.endswith("missing.test"):
+                    return self._send(404, b"", "application/rdap+json")
+                return self._send(200, json.dumps({"objectClassName": "domain", "n": len(up.log)}).encode(),
+                                  "application/rdap+json")
+            if "html" in q:
+                return self._send(200, b"<html>error</html>", "text/html")
+            extra = [("Cache-Control", f"max-age={q['maxage']}")] if "maxage" in q else []
+            if "gzip" in q:
+                import gzip
+                body = gzip.compress(json.dumps([{"n": len(up.log)}]).encode())
+                return self._send(200, body, "application/json", extra + [("Content-Encoding", "gzip")])
+            self._send(200, json.dumps([{"n": len(up.log), "q": parts.query}]).encode(), extra=extra)
+
+        def do_GET(self):
+            self._common(b"")
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            self._common(self.rfile.read(n))
+
+    return H
+
+
+class WhoisUpstream(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, addr):
+        self.log: list[tuple[str, bytes]] = []
+
+        class H(socketserver.StreamRequestHandler):
+            def handle(h):
+                data = h.rfile.readline()
+                client = h.client_address[0]
+                self.log.append((client, data))
+                q = data.decode().strip()
+                if q == "limited" and client == "127.0.0.1":
+                    h.wfile.write(b"% Query rate limit exceeded. Try again later.\r\n")
+                elif q.startswith("nomatch"):
+                    h.wfile.write(f"No match for \"{q}\".\r\n".encode())
+                else:
+                    h.wfile.write(f"Domain Name: {q.upper()}\r\nRegistrar: Example\r\n".encode())
+
+        super().__init__(addr, H)
+
+
+@pytest.fixture
+def upstream():
+    up = Upstream()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(up))
+    srv.daemon_threads = True
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    up.port = srv.server_address[1]
+    yield up
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.fixture
+def whois_upstream():
+    srv = WhoisUpstream(("127.0.0.1", 0))
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()

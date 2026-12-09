@@ -1,0 +1,309 @@
+import asyncio
+import json
+import time
+
+import dns.message
+import dns.rcode
+import dns.rrset
+import pytest
+
+from sourcecache import config, keys, ttl, validate
+from sourcecache.config import Limits
+from sourcecache.outbound import AllInterfacesResting, OutboundPool, OutIface, retry_after_seconds
+from sourcecache.store import Entry, SQLiteStore
+
+
+# -- configuration -----------------------------------------------------------------------
+def test_durations_and_sizes():
+    assert config.duration("30d") == 30 * 86400
+    assert config.duration("500ms") == 0.5
+    assert config.duration(12) == 12
+    assert config.size("512MiB") == 512 * 2**20
+    with pytest.raises(config.ConfigError):
+        config.duration("soon")
+
+
+def test_max_ttl_cannot_exceed_30_days():
+    with pytest.raises(config.ConfigError):
+        config.parse({"cache": {"max_ttl": "31d"}})
+
+
+def test_source_ttl_is_capped_by_max_ttl():
+    c = config.parse({"cache": {"max_ttl": "2d"}, "sources": [{"name": "sec_archives", "ttl": "30d"}]})
+    s = next(s for s in c.sources if s.name == "sec_archives")
+    assert s.ttl == 2 * 86400
+
+
+def test_user_sources_merge_by_name_and_new_ones_match_first():
+    c = config.parse({"sources": [
+        {"name": "crtsh", "ttl": "1h"},
+        {"name": "gleif", "enabled": False},
+        {"name": "mine", "hosts": ["crt.sh"], "paths": ["/special*"], "ttl": "5m"},
+    ]})
+    names = [s.name for s in c.sources]
+    assert names[0] == "mine" and "gleif" not in names
+    assert c.source_for("crt.sh", "/special/x").name == "mine"
+    crt = c.source_for("crt.sh", "/")
+    assert crt.name == "crtsh" and crt.ttl == 3600 and crt.validate == "json_array"
+
+
+def test_source_matching():
+    c = config.parse({})
+    assert c.source_for("rdap.org", "/domain/example.com").name == "rdap_domain"
+    assert c.source_for("rdap.arin.net", "/registry/ip/192.0.2.1").name == "rdap_ip"
+    assert c.source_for("rdap.db.ripe.net", "/autnum/3333").name == "rdap_ip"
+    assert c.source_for("www.sec.gov", "/Archives/edgar/data/1/2/").name == "sec_archives"
+    assert c.source_for("www.sec.gov", "/files/company_tickers.json").name == "sec"
+    assert c.source_for("login.microsoftonline.com", "/example.com/.well-known/openid-configuration").name == "entra"
+    assert c.source_for("login.microsoftonline.com", "/common/oauth2/v2.0/token") is None
+    assert c.intercepts("login.microsoftonline.com")
+    assert not c.intercepts("example.com")
+    assert c.limits_for(c.source_for("rdap.org", "/domain/x"), "rdap.org") == Limits(2, 0.5)
+
+
+# -- keys --------------------------------------------------------------------------------
+def test_query_order_does_not_matter():
+    a = keys.normalize("https", "CRT.sh", 443, "/", "q=%25.example.com&exclude=expired&output=json")
+    b = keys.normalize("https", "crt.sh", None, "/", "output=json&q=%25.example.com&exclude=expired")
+    assert a == b and keys.http_key(a) == keys.http_key(b)
+    assert keys.normalize("https", "h", 8443, "/p", "") == "https://h:8443/p"
+
+
+def test_credentials_are_detected():
+    assert keys.has_credentials([("Authorization", "Bearer x")], "")
+    assert keys.has_credentials([("X-API-Key", "x")], "")
+    assert keys.has_credentials([], "domain=x&api_key=secret")
+    assert not keys.has_credentials([("Accept", "application/json")], "q=x")
+
+
+def test_doh_post_key_ignores_message_id():
+    q1 = dns.message.make_query("example.com", "A")
+    q1.id = 1
+    q2 = dns.message.make_query("example.com", "A")
+    q2.id = 2
+    assert keys.doh_post_key("https://dns.google/dns-query", q1.to_wire()) == \
+        keys.doh_post_key("https://dns.google/dns-query", q2.to_wire())
+
+
+# -- TTLs --------------------------------------------------------------------------------
+def test_http_header_ttl():
+    assert ttl.from_http_headers({"cache-control": "public, max-age=600"}).seconds == 600
+    assert ttl.from_http_headers({"cache-control": "s-maxage=60, max-age=600", "age": "10"}).seconds == 50
+    t = ttl.from_http_headers({"cache-control": "no-store"})
+    assert t.no_store and t.seconds is None
+    assert ttl.from_http_headers({"cache-control": "max-age=0"}).no_store
+    now = time.time()
+    exp = ttl.from_http_headers({"expires": time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(now + 120))},
+                                now)
+    assert 100 < exp.seconds <= 121
+    assert ttl.from_http_headers({}).seconds is None
+
+
+def test_effective_ttl_is_the_shortest():
+    assert ttl.effective(86400, 30 * 86400, 600, None) == 600
+    assert ttl.effective(3600, 30 * 86400, None, 7200) == 3600
+    assert ttl.effective(40 * 86400, 30 * 86400) == 30 * 86400
+
+
+def _dns_answer(rcode=dns.rcode.NOERROR, ttl_s=300, soa=None):
+    q = dns.message.make_query("example.com", "A")
+    r = dns.message.make_response(q)
+    r.set_rcode(rcode)
+    if ttl_s is not None:
+        r.answer.append(dns.rrset.from_text("example.com.", ttl_s, "IN", "A", "192.0.2.1"))
+    if soa:
+        r.authority.append(dns.rrset.from_text("example.com.", soa[0], "IN", "SOA",
+                                               f"ns. host. 1 7200 3600 1209600 {soa[1]}"))
+    return r.to_wire()
+
+
+def test_dns_wire_ttl():
+    info = ttl.from_dns_wire(_dns_answer(ttl_s=300))
+    assert info.ok and not info.negative and info.ttl == 300
+    info = ttl.from_dns_wire(_dns_answer(dns.rcode.NXDOMAIN, None, soa=(900, 120)))
+    assert info.ok and info.negative and info.ttl == 120
+    assert not ttl.from_dns_wire(_dns_answer(dns.rcode.SERVFAIL, None)).ok
+
+
+def test_dns_json_ttl():
+    body = json.dumps({"Status": 0, "TC": False, "Answer": [{"name": "x.", "type": 1, "TTL": 42, "data": "1.2.3.4"},
+                                                            {"name": "x.", "type": 1, "TTL": 99, "data": "1.2.3.5"}]})
+    assert ttl.from_dns_json(body.encode()).ttl == 42
+    nx = json.dumps({"Status": 3, "Authority": [{"type": 6, "TTL": 1800, "data": "ns. h. 1 2 3 4 60"}]})
+    info = ttl.from_dns_json(nx.encode())
+    assert info.negative and info.ttl == 60
+    assert not ttl.from_dns_json(b'{"Status": 2}').ok
+
+
+# -- validation --------------------------------------------------------------------------
+def _src(name):
+    return next(s for s in config.parse({}).sources if s.name == name)
+
+
+def test_crtsh_html_error_is_not_stored():
+    v = validate.check(_src("crtsh"), 200, {}, b"<html>Sorry, something went wrong</html>")
+    assert not v.store
+    assert validate.check(_src("crtsh"), 200, {}, b'[{"id": 1}]').store
+    assert validate.check(_src("crtsh"), 200, {}, b"[]").store
+
+
+def test_rdap_validation():
+    s = _src("rdap_domain")
+    assert validate.check(s, 200, {}, b'{"objectClassName": "domain"}').store
+    assert not validate.check(s, 200, {}, b'{"foo": 1}').store
+    neg = validate.check(s, 404, {}, b"")
+    assert neg.store and neg.negative
+    assert validate.check(s, 302, {"location": "https://rdap.verisign.com/x"}, b"").store
+    assert not validate.check(s, 302, {}, b"").store
+    assert not validate.check(s, 429, {}, b"").store
+    assert not validate.check(s, 503, {}, b"").store
+
+
+def test_hackertarget_quota_text_is_not_stored():
+    s = _src("hackertarget")
+    assert not validate.check(s, 200, {}, b"API count exceeded - Increase Quota with Membership").store
+    assert not validate.check(s, 200, {}, b"error check your search parameter").store
+    assert validate.check(s, 200, {}, b"a.example.com,192.0.2.1\n").store
+
+
+def test_entra_unknown_tenant_is_negative():
+    v = validate.check(_src("entra"), 400, {}, b'{"error": "invalid_tenant"}')
+    assert v.store and v.negative
+
+
+# -- store -------------------------------------------------------------------------------
+def _entry(key=b"k" * 32, expires_in=60.0, body=b"x" * 5000, source="crtsh"):
+    now = time.time()
+    return Entry(key, source, "crt.sh", "GET https://crt.sh/", 200, [("Content-Type", "application/json")], body,
+                 now, now + expires_in)
+
+
+def test_store_roundtrip_expiry_prune_purge(tmp_path):
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        try:
+            await st.put(_entry())
+            got = await st.get(b"k" * 32)
+            assert got.body == b"x" * 5000 and got.headers == [("Content-Type", "application/json")]
+            # never served after expiry, whatever its age
+            assert await st.get(b"k" * 32, now=time.time() + 61) is None
+            await st.put(_entry(key=b"e" * 32, expires_in=-1))
+            stats = await st.stats()
+            assert stats["crtsh"].entries == 2 and stats["crtsh"].expired_unpruned == 1
+            assert stats["crtsh"].bytes_stored < stats["crtsh"].bytes_raw  # compressed
+            assert await st.prune() == 1
+            assert (await st.stats())["crtsh"].entries == 1
+            await st.flush_hits()
+            assert (await st.get(b"k" * 32)).hits == 1
+            assert await st.purge(source="crtsh") == 1
+            with pytest.raises(ValueError):
+                await st.purge()
+        finally:
+            await st.close()
+
+    asyncio.run(run())
+
+
+def test_prune_handles_many_batches(tmp_path):
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite"), prune_batch=10).open()
+        try:
+            for i in range(35):
+                await st.put(_entry(key=i.to_bytes(32, "big"), expires_in=-1, body=b"y"))
+            await st.put(_entry(key=b"z" * 32, expires_in=100, body=b"y"))
+            assert await st.prune() == 35
+        finally:
+            await st.close()
+
+    asyncio.run(run())
+
+
+# -- outbound scheduling -----------------------------------------------------------------
+def _pool(n=3):
+    pool = OutboundPool(config.parse({}))
+    pool.ifaces = [OutIface(f"if{i}", f"127.0.0.{i + 1}", False, 1, None) for i in range(n)]
+    return pool
+
+
+def test_requests_rotate_across_interfaces():
+    async def run():
+        pool = _pool(3)
+        used = []
+        for _ in range(6):
+            i = await pool.acquire("crt.sh", Limits(4, 0), set())
+            used.append(i.name)
+            await pool.release("crt.sh", i)
+        assert used == ["if0", "if1", "if2", "if0", "if1", "if2"]
+
+    asyncio.run(run())
+
+
+def test_concurrency_limit_is_per_interface():
+    async def run():
+        pool = _pool(2)
+        held = [await pool.acquire("h", Limits(1, 0), set()) for _ in range(2)]
+        assert {i.name for i in held} == {"if0", "if1"}
+        waiter = asyncio.create_task(pool.acquire("h", Limits(1, 0), set()))
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        await pool.release("h", held[1])
+        got = await asyncio.wait_for(waiter, 2)
+        assert got.name == "if1"
+
+    asyncio.run(run())
+
+
+def test_interval_spreads_load_instead_of_waiting():
+    async def run():
+        pool = _pool(3)
+        t0 = time.monotonic()
+        names = []
+        for _ in range(3):
+            i = await pool.acquire("h", Limits(4, 5.0), set())
+            names.append(i.name)
+            await pool.release("h", i)
+        assert sorted(names) == ["if0", "if1", "if2"]
+        assert time.monotonic() - t0 < 1  # three interfaces: no need to wait the 5 s gap
+
+    asyncio.run(run())
+
+
+def test_resting_interfaces_are_skipped():
+    async def run():
+        pool = _pool(2)
+        pool.rest("h", pool.ifaces[0], 60)
+        i = await pool.acquire("h", Limits(4, 0), set())
+        assert i.name == "if1"
+        await pool.release("h", i)
+        pool.rest("h", pool.ifaces[1], 30)
+        with pytest.raises(AllInterfacesResting) as e:
+            await pool.acquire("h", Limits(4, 0), set())
+        assert 29 < e.value.retry_after <= 30
+        # another host is unaffected
+        assert (await pool.acquire("other", Limits(4, 0), set())).name in ("if0", "if1")
+
+    asyncio.run(run())
+
+
+def test_weights():
+    async def run():
+        pool = _pool(2)
+        pool.ifaces[0].weight = 3
+        held = [await pool.acquire("h", Limits(10, 0), set()) for _ in range(8)]
+        names = [i.name for i in held]
+        assert names.count("if0") == 6 and names.count("if1") == 2
+
+    asyncio.run(run())
+
+
+def test_retry_after_parsing():
+    assert retry_after_seconds("120", 60) == 120
+    assert retry_after_seconds(None, 60) == 60
+    assert retry_after_seconds("junk", 60) == 60
+    assert retry_after_seconds("999999", 60) == 3600
+
+
+def test_sections_merge_key_by_key():
+    c = config.parse({"whois": {"listeners": [{"listen": "127.0.0.1:4343", "server": "whois.example"}]}})
+    assert c.whois_listeners and c.whois_rate_limit_patterns and c.whois_no_match_patterns
+    assert c.whois_ttl == 86400

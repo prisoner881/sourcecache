@@ -1,0 +1,187 @@
+"""WHOIS (port 43) listeners.
+
+Raw WHOIS connections ignore proxy settings, and the protocol does not name
+the server being asked. So each listener stands in for one WHOIS server: a tool
+is pointed at it with a hostname override (``whois.verisign-grs.com`` ->
+``127.10.0.2`` in /etc/hosts or Kubernetes hostAliases), and the listener on
+``127.10.0.2:43`` asks the real server through the outbound interfaces.
+
+Replies that match ``whois.rate_limit_patterns`` count as HTTP 429: that
+interface rests for the server and the query moves to another interface; they
+are never stored. Replies matching ``whois.no_match_patterns`` are stored for
+``whois.negative_ttl`` only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+
+from . import keys
+from .config import Config, WhoisListener
+from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
+from .service import CacheService
+from .store import Entry
+
+log = logging.getLogger(__name__)
+
+SOURCE = "whois"
+MAX_QUERY = 4096
+MAX_REPLY = 4 * 2**20
+
+
+async def read_query(reader: asyncio.StreamReader, timeout: float) -> bytes:
+    """A one-line query, or a bulk ``begin`` ... ``end`` block (bgp.tools style)."""
+    buf = b""
+    while True:
+        try:
+            chunk = await asyncio.wait_for(reader.read(1024), timeout)
+        except TimeoutError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > MAX_QUERY:
+            raise ValueError("query too long")
+        text = buf.decode("utf-8", "replace")
+        if text.lstrip().lower().startswith("begin"):
+            if re.search(r"(?im)^\s*end\s*$", text):
+                break
+        elif b"\n" in buf:
+            break
+    return buf
+
+
+class WhoisServer:
+    def __init__(self, config: Config, service: CacheService, pool: OutboundPool):
+        self.config = config
+        self.service = service
+        self.pool = pool
+        self.servers: list[asyncio.base_events.Server] = []
+        self._rate = [re.compile(p) for p in config.whois_rate_limit_patterns]
+        self._nomatch = [re.compile(p) for p in config.whois_no_match_patterns]
+
+    async def start(self) -> None:
+        for li in self.config.whois_listeners:
+            host, port = li.listen
+            srv = await asyncio.start_server(lambda r, w, li=li: self._client(li, r, w), host, port)
+            self.servers.append(srv)
+            log.info("WHOIS listener %s:%d -> %s", host, port, li.server)
+
+    async def close(self) -> None:
+        for s in self.servers:
+            s.close()
+        for s in self.servers:
+            await s.wait_closed()
+
+    async def _client(self, li: WhoisListener, reader, writer) -> None:
+        try:
+            raw = await read_query(reader, self.config.whois_timeout)
+            if raw.strip():
+                writer.write(await self.answer(li.server, raw))
+                await writer.drain()
+        except (ValueError, ConnectionError):
+            pass
+        except Exception:
+            log.exception("WHOIS listener failed")
+        finally:
+            try:
+                writer.close()
+                await asyncio.wait_for(writer.wait_closed(), 5)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def answer(self, server: str, raw: bytes) -> bytes:
+        query = raw.decode("utf-8", "replace")
+        key = keys.whois_key(server, query)
+        mm = self.service.m(SOURCE)
+        mm.requests += 1
+        try:
+            entry = await self.service.store.get(key)
+        except Exception:
+            log.exception("cache read failed; asking the server")
+            entry = None
+        if entry is not None:
+            mm.hits += 1
+            return entry.body
+        try:
+            body, _ = await self.service.coalesce(key, mm, lambda: self._fill(server, query, raw, key))
+        except UpstreamError as e:
+            mm.errors += 1
+            return f"% sourcecache: {e}\r\n".encode()
+        return body
+
+    def _rate_limited(self, text: str) -> bool:
+        return any(p.search(text) for p in self._rate)
+
+    async def _fill(self, server: str, query: str, raw: bytes, key: bytes) -> bytes:
+        mm = self.service.m(SOURCE)
+        limits = self.config.whois_limits
+        tried: set[str] = set()
+        last_limited: bytes | None = None
+        while True:
+            try:
+                iface = await self.pool.acquire(server, limits, tried)
+            except AllInterfacesResting as e:
+                if last_limited is not None:
+                    mm.not_stored["rate limited"] += 1
+                    return last_limited
+                raise UpstreamError(f"{server}: every interface is resting") from e
+            tried.add(iface.name)
+            mm.upstream += 1
+            try:
+                reply = await self._ask(iface, server, raw)
+            except (OSError, TimeoutError, UpstreamError) as e:
+                iface.errors += 1
+                self.pool.rest(server, iface, 15.0)
+                log.info("WHOIS %s via %s: %s", server, iface.name, e)
+                continue
+            finally:
+                await self.pool.release(server, iface)
+            text = reply.decode("utf-8", "replace")
+            if not reply.strip():
+                mm.not_stored["empty reply"] += 1
+                return reply
+            if self._rate_limited(text):
+                iface.rate_limited += 1
+                self.pool.rest(server, iface, self.config.default_cooldown)
+                last_limited = reply
+                continue
+            negative = any(p.search(text) for p in self._nomatch)
+            lifetime = min(self.config.whois_negative_ttl if negative else self.config.whois_ttl, self.config.max_ttl)
+            now = time.time()
+            try:
+                await self.service.store.put(Entry(
+                    key=key, source=SOURCE, host=server, request=keys.whois_request(server, query),
+                    status=200, headers=[], body=reply, fetched_at=now, expires_at=now + lifetime,
+                    negative=negative))
+                mm.stored += 1
+            except Exception:
+                log.exception("cache write failed for WHOIS %s", server)
+            return reply
+
+    async def _ask(self, iface, server: str, raw: bytes) -> bytes:
+        t = self.config.whois_timeout
+        reader, writer = await self.pool.open_tcp(iface, server, 43, self.config.connect_timeout)
+        try:
+            bulk = raw.lstrip().lower().startswith(b"begin")
+            q = raw if bulk or raw.endswith(b"\n") else raw + b"\r\n"
+            writer.write(q)
+            await writer.drain()
+            out = bytearray()
+            deadline = time.monotonic() + t
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"{server}: reply not finished within {t:.0f}s")
+                chunk = await asyncio.wait_for(reader.read(65536), left)
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > MAX_REPLY:
+                    raise UpstreamError(f"{server}: reply too large")
+            return bytes(out)
+        finally:
+            writer.close()

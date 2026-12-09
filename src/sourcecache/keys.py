@@ -1,0 +1,66 @@
+"""Cache keys: normalised requests, and whether a request may be cached at all."""
+
+from __future__ import annotations
+
+import hashlib
+from urllib.parse import parse_qsl, quote, urlencode
+
+# Requests carrying any of these are forwarded but never cached: the answer may
+# depend on the caller's credentials, and a key must never end up in the cache.
+CREDENTIAL_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie",
+    "x-api-key", "x-apikey", "apikey", "api-key", "api_key", "x-auth-token", "x-key",
+})
+CREDENTIAL_PARAMS = frozenset({
+    "key", "apikey", "api_key", "api-key", "token", "access_token", "auth", "apitoken",
+    "secret", "password", "client_secret",
+})
+
+
+def has_credentials(headers: list[tuple[str, str]], query: str) -> bool:
+    if any(k.lower() in CREDENTIAL_HEADERS for k, _ in headers):
+        return True
+    return any(k.lower() in CREDENTIAL_PARAMS for k, _ in parse_qsl(query, keep_blank_values=True))
+
+
+def normalize(scheme: str, host: str, port: int | None, path: str, query: str) -> str:
+    """Canonical form of a URL: lower-case host, default port dropped, query sorted.
+
+    Sorting makes ``?q=x&output=json&exclude=expired`` and
+    ``?exclude=expired&output=json&q=x`` the same request.
+    """
+    scheme = scheme.lower()
+    host = host.lower().rstrip(".")
+    netloc = host if port in (None, 0) or (scheme, port) in (("https", 443), ("http", 80)) else f"{host}:{port}"
+    pairs = sorted(parse_qsl(query, keep_blank_values=True))
+    q = urlencode(pairs, quote_via=quote, safe="%/:")
+    return f"{scheme}://{netloc}{path or '/'}" + (f"?{q}" if q else "")
+
+
+def _digest(*parts: bytes) -> bytes:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(len(p).to_bytes(8, "big"))
+        h.update(p)
+    return h.digest()
+
+
+def http_key(normalized: str) -> bytes:
+    return _digest(b"GET", normalized.encode())
+
+
+def post_key(normalized: str, content_type: str, body: bytes) -> bytes:
+    return _digest(b"POST", normalized.encode(), content_type.lower().split(";")[0].strip().encode(), body)
+
+
+def doh_post_key(normalized: str, body: bytes) -> bytes:
+    """RFC 8484 POST: the 2-byte message ID differs per query, so it is zeroed."""
+    return _digest(b"DOH", normalized.encode(), b"\0\0" + body[2:] if len(body) >= 2 else body)
+
+
+def whois_key(server: str, query: str) -> bytes:
+    return _digest(b"WHOIS", server.lower().encode(), query.strip().lower().encode())
+
+
+def whois_request(server: str, query: str) -> str:
+    return f"whois://{server.lower()}/{query.strip()}"

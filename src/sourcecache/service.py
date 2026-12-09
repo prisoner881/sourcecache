@@ -1,0 +1,295 @@
+"""The cache itself: look up, fetch once, store with the right lifetime, prune.
+
+* Identical requests that arrive while a fetch is in flight wait for that one
+  fetch instead of each going upstream.
+* A fetch carries on after the tool that asked has given up (mailchecker waits
+  only 20 s for crt.sh), so the tool's next attempt is a hit.
+* An answer is stored for the shortest of: the source's TTL, the TTL the
+  answer states, and cache.max_ttl (30 days at most). It is never served after
+  that, and the pruner deletes it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+
+from . import keys, ttl as ttlmod, validate
+from .config import Config, Source
+from .outbound import OutboundPool, UpstreamError, UpstreamResponse
+from .store import Entry, Store
+
+log = logging.getLogger(__name__)
+
+HEADER = "X-Source-Cache"
+
+
+@dataclass
+class ClientRequest:
+    method: str
+    scheme: str
+    host: str
+    port: int | None
+    path: str
+    query: str
+    headers: list[tuple[str, str]]
+    body: bytes = b""
+
+    @property
+    def url(self) -> str:
+        default = {"https": 443, "http": 80}.get(self.scheme)
+        netloc = self.host if self.port in (None, default) else f"{self.host}:{self.port}"
+        return f"{self.scheme}://{netloc}{self.path or '/'}" + (f"?{self.query}" if self.query else "")
+
+    def header(self, name: str) -> str:
+        name = name.lower()
+        for k, v in self.headers:
+            if k.lower() == name:
+                return v
+        return ""
+
+
+@dataclass
+class Answer:
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+    cache: str  # HIT | MISS | SHARED | BYPASS | ERROR
+
+
+@dataclass
+class SourceMetrics:
+    requests: int = 0  # requests from tools
+    hits: int = 0
+    misses: int = 0  # went upstream
+    shared: int = 0  # waited for an identical request already in flight
+    bypass: int = 0  # not cacheable (credentials, method), forwarded
+    upstream: int = 0  # requests sent upstream (including bypass)
+    stored: int = 0
+    not_stored: Counter = field(default_factory=Counter)
+    errors: int = 0
+
+    def as_dict(self) -> dict:
+        saved = self.requests - self.upstream
+        return {
+            "requests": self.requests, "hits": self.hits, "misses": self.misses, "shared": self.shared,
+            "bypass": self.bypass, "upstream": self.upstream, "stored": self.stored,
+            "not_stored": dict(self.not_stored), "errors": self.errors,
+            "upstream_saved": saved, "hit_ratio": round(self.hits / self.requests, 3) if self.requests else None,
+        }
+
+
+@dataclass
+class _Fetched:
+    status: int
+    reason: str
+    headers: list[tuple[str, str]]
+    body: bytes
+
+
+class CacheService:
+    def __init__(self, config: Config, store: Store, pool: OutboundPool):
+        self.config = config
+        self.store = store
+        self.pool = pool
+        self.metrics: dict[str, SourceMetrics] = {}
+        self._inflight: dict[bytes, asyncio.Task] = {}
+        self._tasks: set[asyncio.Task] = set()
+        self._started = time.time()
+        self.last_prune: dict | None = None
+
+    def m(self, name: str) -> SourceMetrics:
+        mm = self.metrics.get(name)
+        if mm is None:
+            mm = self.metrics[name] = SourceMetrics()
+        return mm
+
+    # -- background work ---------------------------------------------------------------
+    def start(self) -> None:
+        self._spawn(self._maintenance())
+
+    def _spawn(self, coro) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+        return t
+
+    async def _maintenance(self) -> None:
+        next_prune = 0.0
+        while True:
+            try:
+                await self.store.flush_hits()
+                if time.monotonic() >= next_prune:
+                    await self.prune()
+                    next_prune = time.monotonic() + self.config.prune_interval
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("cache maintenance failed")
+            await asyncio.sleep(min(60.0, self.config.prune_interval))
+
+    async def prune(self) -> int:
+        t0 = time.time()
+        n = await self.store.prune()
+        self.last_prune = {"at": t0, "deleted": n, "seconds": round(time.time() - t0, 3)}
+        if n:
+            log.info("pruned %d expired answers", n)
+        return n
+
+    async def stop(self) -> None:
+        for t in list(self._tasks):
+            t.cancel()
+        for t in list(self._tasks):
+            try:
+                await t
+            except BaseException:  # noqa: BLE001 - shutting down
+                pass
+
+    # -- coalescing --------------------------------------------------------------------
+    async def coalesce(self, key: bytes, metrics: SourceMetrics, factory) -> tuple[object, bool]:
+        """Run ``factory()`` once per key at a time. Returns (result, shared).
+
+        The fetch runs as its own task, so it completes and is stored even if
+        every caller waiting on it disconnects.
+        """
+        task = self._inflight.get(key)
+        shared = task is not None
+        if task is None:
+            metrics.misses += 1
+            task = self._spawn(factory())
+            self._inflight[key] = task
+
+            def done(t: asyncio.Task, key=key) -> None:
+                if self._inflight.get(key) is t:
+                    del self._inflight[key]
+                if not t.cancelled() and t.exception() is not None:
+                    log.debug("fetch failed: %s", t.exception())
+
+            task.add_done_callback(done)
+        else:
+            metrics.shared += 1
+        return await asyncio.shield(task), shared
+
+    # -- HTTP --------------------------------------------------------------------------
+    def _cache_key(self, source: Source, req: ClientRequest) -> bytes | None:
+        """The cache key, or None when the request must not be cached."""
+        if keys.has_credentials(req.headers, req.query) or req.header("range"):
+            return None
+        norm = keys.normalize(req.scheme, req.host, req.port, req.path, req.query)
+        if req.method == "GET":
+            return keys.http_key(norm)
+        if req.method == "POST" and source.cache_post:
+            ctype = req.header("content-type")
+            if ctype.split(";")[0].strip().lower() == "application/dns-message":
+                return keys.doh_post_key(norm, req.body)
+            return keys.post_key(norm, ctype, req.body)
+        return None
+
+    async def handle(self, req: ClientRequest) -> Answer:
+        req.host = req.host.lower().rstrip(".")
+        source = self.config.source_for(req.host, req.path)
+        limits = self.config.limits_for(source, req.host)
+        name = source.name if source else "(uncached)"
+        mm = self.m(name)
+        mm.requests += 1
+        key = self._cache_key(source, req) if source else None
+
+        if key is None:
+            mm.bypass += 1
+            mm.upstream += 1
+            try:
+                r = await self.pool.request(req.method, req.url, req.headers, req.body, limits)
+            except UpstreamError as e:
+                mm.errors += 1
+                return _error(e)
+            return Answer(r.status, r.reason, r.headers + [(HEADER, "BYPASS")], r.body, "BYPASS")
+
+        try:
+            entry = await self.store.get(key)
+        except Exception:
+            log.exception("cache read failed; fetching instead")
+            entry = None
+        if entry is not None:
+            mm.hits += 1
+            hdrs = entry.headers + [(HEADER, f"HIT; source={source.name}"), ("Age", str(int(entry.age)))]
+            return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), "HIT")
+
+        try:
+            fetched, shared = await self.coalesce(key, mm, lambda: self._fill(source, key, req, limits))
+        except UpstreamError as e:
+            mm.errors += 1
+            return _error(e)
+        state = "SHARED" if shared else "MISS"
+        hdrs = fetched.headers + [(HEADER, f"{state}; source={source.name}")]
+        return Answer(fetched.status, fetched.reason, hdrs, self._fix_doh_id(req, fetched.headers, fetched.body), state)
+
+    async def _fill(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
+        mm = self.m(source.name)
+        mm.upstream += 1
+        r: UpstreamResponse = await self.pool.request(req.method, req.url, req.headers, req.body, limits)
+        await self._maybe_store(source, key, req, r)
+        return _Fetched(r.status, r.reason, r.headers, r.body)
+
+    async def _maybe_store(self, source: Source, key: bytes, req: ClientRequest, r: UpstreamResponse) -> None:
+        mm = self.m(source.name)
+        hmap = r.header_map()
+        verdict = validate.check(source, r.status, hmap, r.body)
+        if not verdict.store:
+            mm.not_stored[verdict.reason.split(" (")[0]] += 1
+            return
+        stated = ttlmod.from_http_headers(hmap) if self.config.honor_upstream_ttl else ttlmod.HeaderTTL(None, False)
+        if stated.no_store and source.honor_no_store:
+            mm.not_stored["upstream says no-store"] += 1
+            return
+        base = source.negative_ttl if verdict.negative else source.ttl
+        lifetime = ttlmod.effective(base, self.config.max_ttl, stated.seconds, verdict.stated_ttl)
+        if lifetime < 1:
+            mm.not_stored["TTL under 1s"] += 1
+            return
+        now = time.time()
+        norm = keys.normalize(req.scheme, req.host, req.port, req.path, req.query)
+        entry = Entry(key=key, source=source.name, host=r.host or req.host, request=f"{req.method} {norm}",
+                      status=r.status, headers=r.headers, body=r.body, fetched_at=now,
+                      expires_at=now + lifetime, negative=verdict.negative)
+        try:
+            await self.store.put(entry)
+            mm.stored += 1
+        except Exception:
+            log.exception("cache write failed for %s", norm)
+            mm.not_stored["write failed"] += 1
+
+    @staticmethod
+    def _fix_doh_id(req: ClientRequest, headers: list[tuple[str, str]], body: bytes) -> bytes:
+        """A DoH wire answer must carry the ID of the query it answers."""
+        if req.method != "POST" or len(req.body) < 2 or len(body) < 2:
+            return body
+        ctype = next((v for k, v in headers if k.lower() == "content-type"), "")
+        if ctype.split(";")[0].strip().lower() != "application/dns-message":
+            return body
+        return req.body[:2] + body[2:]
+
+    # -- reporting ---------------------------------------------------------------------
+    async def stats(self) -> dict:
+        stored = await self.store.stats()
+        names = sorted(set(self.metrics) | set(stored))
+        return {
+            "uptime_seconds": int(time.time() - self._started),
+            "in_flight": len(self._inflight),
+            "last_prune": self.last_prune,
+            "sources": {
+                n: {**self.m(n).as_dict(), "stored_entries": stored[n].entries if n in stored else 0,
+                    "stored_bytes": stored[n].bytes_stored if n in stored else 0,
+                    "raw_bytes": stored[n].bytes_raw if n in stored else 0}
+                for n in names
+            },
+            **self.pool.stats(),
+        }
+
+
+def _error(e: UpstreamError) -> Answer:
+    body = f"sourcecache: {e}\n".encode()
+    return Answer(e.status, "", [("Content-Type", "text/plain"), (HEADER, "ERROR")], body, "ERROR")
