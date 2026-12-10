@@ -19,7 +19,7 @@ import logging
 import re
 import time
 
-from . import keys
+from . import keys, retry as retry_time
 from .config import Config, WhoisListener
 from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
 from .service import CacheService
@@ -135,7 +135,8 @@ class WhoisServer:
                 reply = await self._ask(iface, server, raw)
             except (OSError, TimeoutError, UpstreamError) as e:
                 iface.errors += 1
-                self.pool.rest(server, iface, 15.0)
+                self.pool.refused(server, iface, 15.0, kind="connect_error", retry_from="default",
+                                  detail=f"{type(e).__name__}: {e}", source=SOURCE)
                 log.info("WHOIS %s via %s: %s", server, iface.name, e)
                 continue
             finally:
@@ -146,7 +147,10 @@ class WhoisServer:
                 return reply
             if self._rate_limited(text):
                 iface.rate_limited += 1
-                self.pool.rest(server, iface, self.config.default_cooldown)
+                stated, where = retry_time.from_body(reply, time.time())
+                wait = stated if stated is not None else self.config.default_cooldown
+                self.pool.refused(server, iface, wait, kind="whois", retry_from=where or "default",
+                                  detail=text[:200], source=SOURCE)
                 last_limited = reply
                 continue
             negative = any(p.search(text) for p in self._nomatch)

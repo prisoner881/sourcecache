@@ -164,6 +164,31 @@ def cmd_import_domainfinder(args) -> int:
     return 0
 
 
+def cmd_limits(args) -> int:
+    """Hosts not accepting requests yet from some public IP, and recent refusals (local time)."""
+    import time as _time
+
+    def local(t: float) -> str:
+        return _time.strftime("%Y-%m-%d %H:%M:%S %Z", _time.localtime(t))
+
+    async def run(st):
+        return await st.availability(), await st.refusals(_time.time() - args.hours * 3600, limit=args.events)
+
+    avail, events = _with_store(args, run)
+    print("Unavailable now (host, public IP / interface, until, why):")
+    for a in avail:
+        print(f"  {a['host']:28} {a['ip_key']:18} {a['interface']:10} until {local(a['available_at'])}  {a['reason']}")
+    if not avail:
+        print("  (none)")
+    print(f"\nRefusals in the last {args.hours:g} h (newest first, at most {args.events}):")
+    for e in events:
+        print(f"  {local(e['at'])}  {e['host']:28} {e['public_ip'] or e['interface']:15} {e['kind']:13} "
+              f"{e['status'] or '':>3}  retry {local(e['retry_at'])} ({e['retry_from']})  {(e['detail'] or '')[:60]}")
+    if not events:
+        print("  (none)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="sourcecache", description=__doc__)
     p.add_argument("--version", action="version", version=f"sourcecache {__version__}")
@@ -194,6 +219,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("path", help="domainfinder's cache, e.g. ~/domainfinder/domainfinder-cache.sqlite")
     s.add_argument("--dry-run", action="store_true", help="count what would be imported; write nothing")
     s.set_defaults(fn=cmd_import_domainfinder)
+
+    s = sub.add_parser("limits", help="rate limits: hosts unavailable from some public IP, and recent refusals")
+    s.add_argument("--hours", type=float, default=24.0, help="refusals from the last N hours (default 24)")
+    s.add_argument("--events", type=int, default=50, help="at most this many refusals (default 50)")
+    s.set_defaults(fn=cmd_limits)
 
     s = sub.add_parser("stats", help="what the cache holds")
     s.add_argument("--json", action="store_true")

@@ -2,6 +2,13 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.5.0 — 2026-12-10
+
+- **Every refusal is recorded** in the cache database (`rate_limit_event`, kept 30 days): time, source, host, interface, public IP, kind (`http_429`, `quota`, `blocked`, `home_redirect`, `whois`, `pooler_full`, `connect_error`), status, the start of the message, and when that IP may ask again, with where that time came from.
+- **Availability per host and public IP** (`availability`): written the moment a refusal arrives, read at start, so a crash or restart keeps every rest. Keyed by the public IP the source saw (the interface name when it is not known). Replaces 0.4.0's rests saved at shutdown.
+- **Stated retry times are read** from `Retry-After` (seconds or a date), `X-RateLimit-Reset` / `RateLimit-Reset` (seconds or a Unix time), JSON fields (`retry_after`, `reset_at`, `resetTime`, ...) and text ("try again in 15 minutes", "retry after <time>"), at most a day ahead; otherwise the source's `rate_limit_cooldown`, else `outbound.default_cooldown`. WHOIS rate-limit replies too.
+- `sourcecache limits [--hours N] [--events N]` lists hosts not accepting requests yet from some public IP, and recent refusals, in local time. `/stats` has `unavailable` and `refusals_24h`.
+
 ## 0.4.0 — 2026-12-10
 
 - **403s and home-page redirects move the request to another public IP** for sources where they mean "this IP is blocked": per-source `rate_limit_status` (e.g. `[403]`) and `rate_limit_home_redirect`, with `rate_limit_cooldown`. On by default for the scraped and volunteer-run sources (grep.app, ip.thc.org, dnshistory, rapiddns, sitedossier); official APIs keep their 403s as answers. A 403 that comes back from every interface goes to the tool uncached, as before.

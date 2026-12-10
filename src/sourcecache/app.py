@@ -38,9 +38,10 @@ class App:
         self.store = await SQLiteStore(c.database).open()
         self.pool = OutboundPool(c)
         await self.pool.start(check_public_ips=self.check_public_ips)
-        n = self.pool.import_rests(await self.store.load_rests())
+        self.pool.sink = self.store.record_refusal
+        n = self.pool.restore_availability(await self.store.availability())
         if n:
-            log.info("restored %d interface rest(s) from the last run", n)
+            log.info("%d host/interface pair(s) still unavailable from earlier refusals; resting them", n)
         self.service = CacheService(c, self.store, self.pool)
         self.service.start()
         self.proxy = ProxyServer(c, self.service, self.ca)
@@ -57,11 +58,7 @@ class App:
         if self.service is not None:
             await self.service.stop()
         if self.pool is not None:
-            if self.store is not None:
-                try:
-                    await self.store.save_rests(self.pool.export_rests())
-                except Exception:  # noqa: BLE001 - shutting down
-                    log.exception("could not save interface rests")
+            await self.pool.flush_refusals()
             await self.pool.close()
         if self.store is not None:
             await self.store.close()

@@ -246,6 +246,8 @@ class CrtshDatabase:
             fatal = not isinstance(e, PgError) or e.fatal
             if isinstance(e, PgError) and "max_client_conn" in str(e) and len(tried) < 2:
                 # crt.sh's connection pooler is full for everyone right now; one more try, elsewhere
+                self.pool.refused(POOL_HOST, iface, 0.0, kind="pooler_full", retry_from="default",
+                                  detail=str(e), source="crtsh")
                 if conn is not None:
                     await conn.close()
                 self._fallback("pooler full (max_client_conn), retried")
@@ -264,7 +266,8 @@ class CrtshDatabase:
                 why = f"connection failed ({e.code or str(e)[:60]})"
             else:
                 why = "cannot connect"
-                self.pool.rest(POOL_HOST, iface, 60.0)  # not from this interface for a minute
+                self.pool.refused(POOL_HOST, iface, 60.0, kind="connect_error", retry_from="default",
+                                  detail=str(e), source="crtsh")  # not from this interface for a minute
             log.info("crt.sh database via %s: %s: %s; asking the web API", iface.name, why, str(e).splitlines()[0][:160])
             self._fallback(why)
             return None

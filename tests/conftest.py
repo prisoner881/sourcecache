@@ -70,6 +70,8 @@ def make_handler(up: Upstream):
                 return self._send(403, b"<html>Forbidden</html>", "text/html")
             if client in q.get("home_from", "").split(","):  # dnshistory's "go away"
                 return self._send(301, b"", "text/html", [("Location", "/")])
+            if client in q.get("tryagain_from", "").split(","):  # a quota message that says when
+                return self._send(200, b"Rate limit reached. Please try again in 2 minutes.", "text/plain")
             if client in q.get("quota_from", "").split(","):  # a quota message with status 200 (HackerTarget)
                 return self._send(200, b"API count exceeded - Increase Quota with Membership", "text/plain")
             if parts.path == "/dns-query" and self.command == "POST":

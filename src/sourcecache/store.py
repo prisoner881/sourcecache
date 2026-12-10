@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 SCHEMA_VERSION = 1
+EVENT_DAYS = 30  # refusal events (and old availability rows) are kept this long
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cache_entry (
@@ -44,6 +45,35 @@ CREATE INDEX IF NOT EXISTS cache_entry_expires ON cache_entry (expires_at);
 CREATE INDEX IF NOT EXISTS cache_entry_source ON cache_entry (source);
 CREATE INDEX IF NOT EXISTS cache_entry_host ON cache_entry (host);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- every refusal an upstream sent (rate limits, quota messages, per-IP blocks, ...)
+CREATE TABLE IF NOT EXISTS rate_limit_event (
+    id          INTEGER PRIMARY KEY,
+    at          REAL NOT NULL,      -- unix time
+    source      TEXT,               -- source name (crtsh, ...), when known
+    host        TEXT NOT NULL,      -- upstream host (or crt.sh:5432, a WHOIS server)
+    interface   TEXT NOT NULL,
+    public_ip   TEXT,               -- the address the source saw, when known
+    kind        TEXT NOT NULL,      -- http_429 | quota | blocked | home_redirect | whois | pooler_full | connect_error
+    status      INTEGER,            -- HTTP status, when there was one
+    detail      TEXT,               -- the start of the message
+    retry_at    REAL NOT NULL,      -- when that interface may ask this host again
+    retry_from  TEXT NOT NULL       -- Retry-After, x-ratelimit-reset, body (JSON), body (text), source setting, default
+);
+CREATE INDEX IF NOT EXISTS rate_limit_event_at ON rate_limit_event (at);
+CREATE INDEX IF NOT EXISTS rate_limit_event_host ON rate_limit_event (host, public_ip);
+
+-- when each host is expected to accept requests again from each public IP
+CREATE TABLE IF NOT EXISTS availability (
+    host         TEXT NOT NULL,
+    ip_key       TEXT NOT NULL,     -- the public IP, or "interface:<name>" when it is not known
+    interface    TEXT NOT NULL,
+    source       TEXT,
+    available_at REAL NOT NULL,
+    reason       TEXT,
+    updated_at   REAL NOT NULL,
+    PRIMARY KEY (host, ip_key)
+);
 """
 
 COMPRESS_MIN = 1024
@@ -90,8 +120,9 @@ class Store(Protocol):
     async def stats(self) -> dict[str, SourceStats]: ...
     async def flush_hits(self) -> None: ...
     async def fetched_at(self, key: bytes) -> float | None: ...
-    async def load_rests(self) -> list[list]: ...
-    async def save_rests(self, rests: list[list]) -> None: ...
+    async def record_refusal(self, event: dict) -> None: ...
+    async def availability(self, now: float | None = None) -> list[dict]: ...
+    async def refusals(self, since: float, limit: int = 1000) -> list[dict]: ...
     async def close(self) -> None: ...
 
 
@@ -190,6 +221,8 @@ class SQLiteStore:
                 total += cur.rowcount
                 if cur.rowcount < self.prune_batch:
                     break
+            db.execute("DELETE FROM rate_limit_event WHERE at < ?", (now - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM availability WHERE available_at < ?", (now - EVENT_DAYS * 86400,))
             if total:
                 db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 db.execute("PRAGMA incremental_vacuum")
@@ -249,22 +282,46 @@ class SQLiteStore:
             return row[0] if row else None
         return await self._run(q)
 
-    async def load_rests(self) -> list[list]:
-        """Interface rests saved by the last run ([host, interface, until])."""
-        def q() -> list[list]:
-            row = self._conn().execute("SELECT value FROM meta WHERE name='interface_rests'").fetchone()
-            try:
-                return json.loads(row[0]) if row else []
-            except ValueError:
-                return []
+    async def record_refusal(self, e: dict) -> None:
+        """One refusal: an event row, and the host's availability from that IP."""
+        def w() -> None:
+            db = self._conn()
+            db.execute("BEGIN")
+            db.execute("INSERT INTO rate_limit_event (at, source, host, interface, public_ip, kind, status, detail,"
+                       " retry_at, retry_from) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (e["at"], e.get("source"), e["host"], e["interface"], e.get("public_ip"), e["kind"],
+                        e.get("status"), (e.get("detail") or "")[:300], e["retry_at"], e["retry_from"]))
+            db.execute("INSERT INTO availability (host, ip_key, interface, source, available_at, reason, updated_at)"
+                       " VALUES (?,?,?,?,?,?,?) ON CONFLICT(host, ip_key) DO UPDATE SET"
+                       " interface=excluded.interface, source=coalesce(excluded.source, availability.source),"
+                       " available_at=max(availability.available_at, excluded.available_at),"
+                       " reason=excluded.reason, updated_at=excluded.updated_at",
+                       (e["host"], e.get("public_ip") or f"interface:{e['interface']}", e["interface"],
+                        e.get("source"), e["retry_at"], e["kind"] + (f" {e['status']}" if e.get("status") else ""),
+                        e["at"]))
+            db.execute("COMMIT")
+        await self._run(w)
+
+    async def availability(self, now: float | None = None) -> list[dict]:
+        """Hosts that are not expected to accept requests yet from some IP (available_at in the future)."""
+        now = time.time() if now is None else now
+
+        def q() -> list[dict]:
+            rows = self._conn().execute(
+                "SELECT host, ip_key, interface, source, available_at, reason, updated_at FROM availability"
+                " WHERE available_at > ? ORDER BY host, ip_key", (now,)).fetchall()
+            return [dict(zip(("host", "ip_key", "interface", "source", "available_at", "reason", "updated_at"), r))
+                    for r in rows]
         return await self._run(q)
 
-    async def save_rests(self, rests: list[list]) -> None:
-        def w() -> None:
-            self._conn().execute("INSERT INTO meta (name, value) VALUES ('interface_rests', ?)"
-                                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value", (json.dumps(rests),))
-            self._conn().commit()
-        await self._run(w)
+    async def refusals(self, since: float, limit: int = 1000) -> list[dict]:
+        cols = ("at", "source", "host", "interface", "public_ip", "kind", "status", "detail", "retry_at", "retry_from")
+
+        def q() -> list[dict]:
+            rows = self._conn().execute(f"SELECT {', '.join(cols)} FROM rate_limit_event WHERE at >= ?"
+                                        " ORDER BY at DESC LIMIT ?", (since, limit)).fetchall()
+            return [dict(zip(cols, r)) for r in rows]
+        return await self._run(q)
 
     async def close(self) -> None:
         try:

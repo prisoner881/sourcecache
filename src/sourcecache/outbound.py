@@ -32,6 +32,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from . import retry as retry_time
 from .config import Config, Interface, Limits
 
 log = logging.getLogger(__name__)
@@ -150,6 +151,9 @@ class OutboundPool:
         #   refused_everywhere: refused on every interface that was tried; the refusal went back
         #   all_resting: every interface was already resting for the host; not sent at all
         self.rotation: dict[str, Counter] = {}
+        # every refusal goes to the cache database (rate_limit_event, availability) through this
+        self.sink = None  # async callable(event dict); set by the app
+        self._sink_tasks: set[asyncio.Task] = set()
 
     # -- start-up ----------------------------------------------------------------------
     def _resolve(self, iface: Interface) -> OutIface:
@@ -323,7 +327,7 @@ class OutboundPool:
                                 iface.name, host)
 
     async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
-                      limits: Limits, rate_limited=None) -> UpstreamResponse:
+                      limits: Limits, rate_limited=None, source: str | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned."""
@@ -352,7 +356,8 @@ class OutboundPool:
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 iface.errors += 1
                 last_error = e
-                self.rest(host, iface, CONNECT_FAILURE_COOLDOWN)
+                self.refused(host, iface, CONNECT_FAILURE_COOLDOWN, kind="connect_error", retry_from="default",
+                             detail=f"{type(e).__name__}: {e}", source=source)
                 log.info("%s via %s: %s; trying another interface", host, iface.name, type(e).__name__)
                 rot["refusals"] += 1
                 continue
@@ -364,15 +369,22 @@ class OutboundPool:
                 raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
             finally:
                 await self.release(host, iface)
-            quota = rate_limited(resp) if rate_limited is not None else None
-            if resp.status == 429 or quota is not None:
-                iface.rate_limited += 1
-                self._st(host, iface).rate_limited += 1
-                wait = quota if quota is not None else retry_after_seconds(resp.header("retry-after"),
-                                                                            self.config.default_cooldown)
-                self.rest(host, iface, wait)
-                log.info("%s refused %s (%s) for %.0fs; trying another interface", host, iface.name,
-                         resp.status if quota is None or resp.status != 200 else "quota message", wait)
+            verdict = rate_limited(resp) if rate_limited is not None else None
+            if resp.status == 429 or verdict is not None:
+                cooldown, kind = verdict if isinstance(verdict, tuple) else (verdict, "rate_limited")
+                if resp.status == 429 and verdict is None:
+                    kind = "http_429"
+                stated, where = retry_time.stated(resp.header_map(), resp.body)
+                if stated is not None:
+                    wait, where = stated, where
+                elif cooldown is not None:
+                    wait, where = cooldown, "source setting"
+                else:
+                    wait, where = self.config.default_cooldown, "default"
+                self.refused(host, iface, wait, kind=kind, retry_from=where, status=resp.status,
+                             detail=resp.body[:200].decode("utf-8", "replace"), source=source)
+                log.info("%s refused %s (%s %s) for %.0fs (%s); trying another interface", host, iface.name,
+                         kind, resp.status, wait, where)
                 rot["refusals"] += 1
                 last_429 = resp
                 continue
@@ -411,22 +423,53 @@ class OutboundPool:
                 last = e
         raise UpstreamError(f"{host}:{port}: cannot connect ({last})")
 
-    # -- rests that outlive the process ---------------------------------------------------
-    def export_rests(self) -> list[list]:
-        """[host, interface, until (unix time)] for rests still running: kept across restarts."""
-        now_m, now_w = time.monotonic(), time.time()
-        return [[host, name, now_w + st.rest_until - now_m]
-                for (host, name), st in self._state.items() if st.rest_until > now_m]
+    # -- refusals: kept in the cache database --------------------------------------------
+    def public_ip(self, iface: OutIface) -> str | None:
+        return iface.observed_public_ip or iface.public_ip
 
-    def import_rests(self, rests: list[list]) -> int:
+    def refused(self, host: str, iface: OutIface, wait: float, *, kind: str, retry_from: str,
+                status: int | None = None, detail: str = "", source: str | None = None) -> None:
+        """A refusal from ``host`` on ``iface``: rest that interface for ``wait`` seconds and record it
+        (rate_limit_event, and the host's availability from that public IP)."""
+        if kind != "connect_error":
+            iface.rate_limited += 1
+            self._st(host, iface).rate_limited += 1
+        self.rest(host, iface, wait)
+        if self.sink is None:
+            return
+        now = time.time()
+        event = dict(at=now, source=source, host=host, interface=iface.name, public_ip=self.public_ip(iface),
+                     kind=kind, status=status, detail=" ".join(detail.split())[:300], retry_at=now + max(0.0, wait),
+                     retry_from=retry_from)
+        task = asyncio.get_running_loop().create_task(self._emit(event))
+        self._sink_tasks.add(task)
+        task.add_done_callback(self._sink_tasks.discard)
+
+    async def _emit(self, event: dict) -> None:
+        try:
+            await self.sink(event)
+        except Exception:  # noqa: BLE001 - recording must never break a request
+            log.exception("could not record a refusal from %s", event.get("host"))
+
+    async def flush_refusals(self) -> None:
+        if self._sink_tasks:
+            await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
+
+    def restore_availability(self, rows: list[dict]) -> int:
+        """Rest interfaces until the times the database expects hosts to accept them again."""
         now_m, now_w = time.monotonic(), time.time()
-        names = {i.name for i in self.ifaces}
         n = 0
-        for host, name, until in rests:
-            if name in names and until > now_w:
-                st = self._state.setdefault((host, name), _HostIfaceState())
-                st.rest_until = max(st.rest_until, now_m + until - now_w)
-                n += 1
+        for row in rows:
+            if row["available_at"] <= now_w:
+                continue
+            iface = next((i for i in self.ifaces if self.public_ip(i) and self.public_ip(i) == row["ip_key"]), None)
+            if iface is None:  # public IP unknown here (no check): the interface it was recorded on
+                iface = next((i for i in self.ifaces if i.name == row["interface"]), None)
+            if iface is None:
+                continue
+            st = self._state.setdefault((row["host"], iface.name), _HostIfaceState())
+            st.rest_until = max(st.rest_until, now_m + row["available_at"] - now_w)
+            n += 1
         return n
 
     # -- reporting ---------------------------------------------------------------------

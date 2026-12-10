@@ -135,6 +135,10 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `user_agent` (also top-level, for every source) | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
 | `min_ttl` | Floor on TTLs the source states (overrides `cache.min_ttl`, default `1d`); `0s` lets the source's headers or DNS TTLs shorten lifetimes freely. |
 
+## Rate limits: recorded per source and public IP
+
+Every refusal an upstream sends (429, quota messages, per-IP blocks, WHOIS rate-limit replies, crt.sh's full connection pooler, connection failures) is stored in the cache database with the time, source, host, interface, public IP, the message and when that IP may ask again. That time is the one the source states (`Retry-After`, `X-RateLimit-Reset`, a JSON field, or text such as "try again in 15 minutes"), else the source's `rate_limit_cooldown`, else `outbound.default_cooldown`. The `availability` table holds, per host and public IP, when the host is expected to accept requests again; sourcecache reads it at start and does not send to a host from an IP before that time. `sourcecache limits` shows both, in local time.
+
 ## crt.sh: database first, web API as fallback
 
 crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts on organisation searches). sourcecache answers the searches it can reproduce exactly from crt.sh's public PostgreSQL database instead, with the SQL crt.sh itself runs and the web API's exact JSON: `?q=<domain>&output=json` and `?O=<organisation>&output=json` (optionally with `exclude=expired`, `deduplicate=Y`), and certificate downloads `?d=<id>`. Everything else, and any request the database cannot answer, goes to the web API. Answers are cached under the same keys either way. Database connections leave through the outbound interfaces. `crtsh_database: false` on the `crtsh` source turns this off.

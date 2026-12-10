@@ -224,7 +224,8 @@ class CacheService:
             mm.upstream += 1
             try:
                 r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                            req.body, limits, self._rate_limit_check(source, req))
+                                            req.body, limits, self._rate_limit_check(source, req),
+                                                      source=source.name if source else None)
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -261,7 +262,8 @@ class CacheService:
                     await self._maybe_store(source, key, req, db)
                     return _Fetched(db.status, db.reason, db.headers, db.body)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                                      req.body, limits, self._rate_limit_check(source, req))
+                                                      req.body, limits, self._rate_limit_check(source, req),
+                                                      source=source.name if source else None)
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
 
@@ -270,18 +272,18 @@ class CacheService:
         message (often a 200), a listed status (403 on scraped sites), a redirect to the home page."""
         if source is None or not (source.rate_limit_body or source.rate_limit_status or source.rate_limit_home_redirect):
             return None
-        cooldown = source.rate_limit_cooldown or self.config.default_cooldown
+        cooldown = source.rate_limit_cooldown  # None: the stated retry time, else outbound.default_cooldown
 
-        def check(resp: UpstreamResponse) -> float | None:
+        def check(resp: UpstreamResponse) -> tuple[float, str] | None:
             if resp.status in source.rate_limit_status:
-                return cooldown
+                return cooldown, "blocked"
             if (source.rate_limit_home_redirect and req is not None and 300 <= resp.status < 400
                     and validate.redirects_to_home_page(resp.header("location") or "", req.host, req.path)):
-                return cooldown
+                return cooldown, "home_redirect"
             if resp.status >= 500 or not source.rate_limit_body:
                 return None
             head = resp.body[:4096].decode("utf-8", "replace")
-            return cooldown if any(p.search(head) for p in source.rate_limit_body) else None
+            return (cooldown, "quota") if any(p.search(head) for p in source.rate_limit_body) else None
         return check
 
     async def _maybe_store(self, source: Source, key: bytes, req: ClientRequest, r: UpstreamResponse) -> None:
@@ -339,7 +341,19 @@ class CacheService:
             },
             "crtsh_database": self.crtsh.stats(),
             **self.pool.stats(),
+            "unavailable": await self.store.availability(),
+            "refusals_24h": await self._refusal_summary(time.time() - 86400),
         }
+
+    async def _refusal_summary(self, since: float) -> list[dict]:
+        """Refusals since ``since`` per host, public IP and kind (the rows are in rate_limit_event)."""
+        counts: dict[tuple, dict] = {}
+        for e in await self.store.refusals(since, limit=100_000):
+            k = (e["host"], e["public_ip"] or e["interface"], e["kind"])
+            c = counts.setdefault(k, {"host": k[0], "public_ip": k[1], "kind": k[2], "count": 0, "last": 0.0})
+            c["count"] += 1
+            c["last"] = max(c["last"], e["at"])
+        return sorted(counts.values(), key=lambda c: (c["host"], c["public_ip"], c["kind"]))
 
 
 def _error(e: UpstreamError) -> Answer:
