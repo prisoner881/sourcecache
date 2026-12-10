@@ -72,6 +72,7 @@ sources:
     hosts: [crt.sh]
     ttl: 3d
     validate: crtsh                   # JSON arrays and PEM certificates; crt.sh sometimes answers 200 with an HTML error page
+    crtsh_database: true              # searches and certificates from crt.sh's PostgreSQL database first, web API as fallback
     limits: {concurrency: 2, interval: 1s}
 
   - name: certspotter                 # dnschecker, hypermass (key optional; keyed requests are not cached)

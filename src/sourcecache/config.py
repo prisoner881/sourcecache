@@ -97,6 +97,7 @@ class Source:
     honor_no_store: bool = False
     min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
     user_agent: str | None = None  # sent upstream in place of a missing or generic client User-Agent
+    crtsh_database: bool = False  # crt.sh only: answer searches from its PostgreSQL database, web API as fallback
 
     def limits_for(self, host: str) -> Limits:
         return self.host_limits.get(host, self.limits)
@@ -236,6 +237,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         honor_no_store=bool(raw.get("honor_no_store", False)),
         min_ttl=min_ttl,
         user_agent=(str(raw["user_agent"]).strip() or None) if raw.get("user_agent") else None,
+        crtsh_database=bool(raw.get("crtsh_database", False)),
     )
 
 

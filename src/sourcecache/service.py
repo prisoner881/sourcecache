@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 from . import keys, ttl as ttlmod, validate
 from .config import Config, Source
+from .crtsh_db import CrtshDatabase, translate as crtsh_translate
 from .outbound import OutboundPool, UpstreamError, UpstreamResponse
 from .store import Entry, Store
 
@@ -89,13 +90,14 @@ class SourceMetrics:
     stored: int = 0
     not_stored: Counter = field(default_factory=Counter)
     errors: int = 0
+    database: int = 0  # misses answered from a source's database (crt.sh) instead of its web API
 
     def as_dict(self) -> dict:
         saved = self.requests - self.upstream
         return {
             "requests": self.requests, "hits": self.hits, "misses": self.misses, "shared": self.shared,
             "bypass": self.bypass, "upstream": self.upstream, "stored": self.stored,
-            "not_stored": dict(self.not_stored), "errors": self.errors,
+            "not_stored": dict(self.not_stored), "errors": self.errors, "database": self.database,
             "upstream_saved": saved, "hit_ratio": round(self.hits / self.requests, 3) if self.requests else None,
         }
 
@@ -114,6 +116,7 @@ class CacheService:
         self.store = store
         self.pool = pool
         self.metrics: dict[str, SourceMetrics] = {}
+        self.crtsh = CrtshDatabase(pool)
         self._inflight: dict[bytes, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
         self._started = time.time()
@@ -165,6 +168,7 @@ class CacheService:
                 await t
             except BaseException:  # noqa: BLE001 - shutting down
                 pass
+        await self.crtsh.close()
 
     # -- coalescing --------------------------------------------------------------------
     async def coalesce(self, key: bytes, metrics: SourceMetrics, factory) -> tuple[object, bool]:
@@ -248,6 +252,14 @@ class CacheService:
     async def _fill(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
         mm = self.m(source.name)
         mm.upstream += 1
+        if source.crtsh_database and req.method == "GET":
+            sql = crtsh_translate(req.path, req.query)
+            if sql is not None:
+                db = await self.crtsh.fetch(*sql)
+                if db is not None:
+                    mm.database += 1
+                    await self._maybe_store(source, key, req, db)
+                    return _Fetched(db.status, db.reason, db.headers, db.body)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                                       req.body, limits)
         await self._maybe_store(source, key, req, r)
@@ -306,6 +318,7 @@ class CacheService:
                     "raw_bytes": stored[n].bytes_raw if n in stored else 0}
                 for n in names
             },
+            "crtsh_database": self.crtsh.stats(),
             **self.pool.stats(),
         }
 

@@ -31,7 +31,9 @@ async def running(tmp_path, upstream, whois=None, extra=None):
         "database": {"path": "cache.sqlite"},
         "outbound": {"interfaces": [{"name": f"lo{i}", "address": a} for i, a in enumerate(LOOPS)],
                      "public_ip_check": {"url": None}, "read_timeout": "5s"},
-        "sources": [{"name": n, "limits": FAST} for n in ("crtsh", "rdap_domain", "doh", "sitedossier")],
+        # crt.sh's database route has its own tests (test_crtsh_db.py); here crt.sh is its web API
+        "sources": [{"name": n, "limits": FAST, **({"crtsh_database": False} if n == "crtsh" else {})}
+                    for n in ("crtsh", "rdap_domain", "doh", "sitedossier")],
         "upstream_override": {h: base for h in ("crt.sh", "rdap.org", "dns.google", "www.sitedossier.com")},
     }
     if whois is not None:

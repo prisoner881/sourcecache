@@ -202,7 +202,8 @@ def run_domainfinder(tmp_path, name, env_extra):
     out = tmp_path / f"df-{name}.json"
     env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")} | env_extra
     t0 = time.monotonic()
-    p = subprocess.run([str(DOMAINFINDER), DF_SEED, "--no-cache", "--no-crtsh-db", "--max-candidates", "60",
+    # domainfinder as it normally runs: crt.sh's database first (port 5432, its own connection), web API as fallback
+    p = subprocess.run([str(DOMAINFINDER), DF_SEED, "--no-cache", "--max-candidates", "60",
                         "-o", str(out)],
                        env=env, cwd=DOMAINFINDER.parents[2], capture_output=True, text=True, timeout=1800)
     assert p.returncode == 0, p.stderr[-2000:]

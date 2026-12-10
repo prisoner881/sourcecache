@@ -346,7 +346,8 @@ class OutboundPool:
     async def open_tcp(self, iface: OutIface, host: str, port: int, timeout: float):
         """Connect to host:port from the interface's address (and device, if configured)."""
         target_host, target_port = host, port
-        override = self.config.upstream_override.get(host.lower())
+        override = (self.config.upstream_override.get(f"{host.lower()}:{port}")
+                    or self.config.upstream_override.get(host.lower()))
         if override:
             o = urlsplit(override if "://" in override else f"tcp://{override}")
             target_host, target_port = o.hostname, o.port or port

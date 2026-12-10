@@ -1,0 +1,294 @@
+"""crt.sh searches answered from crt.sh's public PostgreSQL database, the web API as fallback.
+
+crt.sh is a web front end on a public, read-only database (guest@crt.sh:5432/certwatch).
+The front end is often overloaded (HTML 404/502 pages for valid searches, timeouts on
+organisation searches); the database answers the same searches directly. domainfinder
+does the same: database first, web API when that fails.
+
+Only requests whose web answer can be reproduced exactly are translated, with the SQL
+crt.sh itself runs for them (as its showSQL=Y option prints it), including its row limit
+and order, and rows formatted as the web API formats them:
+
+  /?q=<domain pattern>&output=json   [&exclude=expired] [&deduplicate=Y]
+  /?O=<organisation>&output=json     [&exclude=expired] [&deduplicate=Y]
+  /?d=<certificate id>               (PEM, as application/pkix-cert)
+
+Anything else goes to the web API unchanged. Any database failure (cannot connect,
+connection limit, statement timeout) sends that request to the web API; three failures
+in a row turn the database off for a while. Connections go through the outbound
+interfaces like every other request.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+import time
+from urllib.parse import parse_qsl
+
+from .config import Limits
+from .outbound import OutboundPool, OutIface, UpstreamError, UpstreamResponse
+from .pgwire import PgConnection, PgError
+
+log = logging.getLogger(__name__)
+
+HOST, PORT, USER, DBNAME = "crt.sh", 5432, "guest", "certwatch"
+POOL_HOST = "crt.sh:5432"  # the database's own per-interface limits and rest state
+LIMITS = Limits(concurrency=1, interval=0.0)  # crt.sh limits guest connections per address
+QUERY_TIMEOUT = 90.0
+CONNECT_TIMEOUT = 15.0
+FAILURES_BEFORE_PAUSE = 3
+PAUSE = 600.0
+MAX_IDLE = 30.0  # crt.sh drops idle guest connections; an older one is closed, not reused
+
+_IDENTITY = {
+    # crt.sh's identity search for ?q= (domain names)
+    "q": "cai.NAME_VALUE ILIKE ('%' || $1 || '%')",
+    # ?O=: organisationName attributes
+    "O": "plainto_tsquery('certwatch', $1) @@ to_tsvector('certwatch', cai.NAME_VALUE)\n"
+         "                      AND cai.NAME_TYPE = '2.5.4.10'",
+}
+_EXPIRY = """
+                      AND coalesce(x509_notAfter(cai.CERTIFICATE), 'infinity'::timestamp) >= date_trunc('year', now() AT TIME ZONE 'UTC')
+                      AND x509_notAfter(cai.CERTIFICATE) >= now() AT TIME ZONE 'UTC'"""
+_DEDUP_JOIN = """
+                      LEFT JOIN certificate c2 ON (
+                          x509_serialNumber(c2.CERTIFICATE) = x509_serialNumber(cai.CERTIFICATE)
+                          AND c2.ISSUER_CA_ID = cai.ISSUER_CA_ID
+                          AND c2.ID < cai.CERTIFICATE_ID
+                          AND x509_tbscert_strip_ct_ext(c2.CERTIFICATE) = x509_tbscert_strip_ct_ext(cai.CERTIFICATE)
+                      )"""
+_DEDUP_WHERE = """
+                      AND c2.ID IS NULL"""
+SEARCH_SQL = """WITH ci AS (
+    SELECT min(sub.CERTIFICATE_ID) ID,
+           min(sub.ISSUER_CA_ID) ISSUER_CA_ID,
+           array_agg(DISTINCT sub.NAME_VALUE) NAME_VALUES,
+           x509_commonName(sub.CERTIFICATE) COMMON_NAME,
+           x509_notBefore(sub.CERTIFICATE) NOT_BEFORE,
+           x509_notAfter(sub.CERTIFICATE) NOT_AFTER,
+           encode(x509_serialNumber(sub.CERTIFICATE), 'hex') SERIAL_NUMBER,
+           count(sub.CERTIFICATE_ID)::bigint RESULT_COUNT
+        FROM (SELECT cai.*
+                  FROM certificate_and_identities cai{join}
+                  WHERE plainto_tsquery('certwatch', $1) @@ identities(cai.CERTIFICATE)
+                      AND {identity}{expiry}{dedup}
+                  LIMIT 10000
+             ) sub
+        GROUP BY sub.CERTIFICATE
+)
+SELECT ci.ISSUER_CA_ID,
+        ca.NAME ISSUER_NAME,
+        ci.COMMON_NAME,
+        array_to_string(ci.NAME_VALUES, chr(10)) NAME_VALUE,
+        ci.ID ID,
+        ci.NOT_BEFORE,
+        ci.NOT_AFTER,
+        ci.SERIAL_NUMBER,
+        ci.RESULT_COUNT
+    FROM ci,
+         ca
+    WHERE ci.ISSUER_CA_ID = ca.ID
+    ORDER BY NOT_BEFORE DESC, NAME_VALUE, ISSUER_NAME"""
+CERT_SQL = "SELECT c.CERTIFICATE FROM certificate c WHERE c.ID = $1::bigint"
+
+# ?q= values crt.sh treats as a domain search (not a certificate ID, hash, e-mail or IP address)
+_DOMAIN_PATTERN = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9_.\-]+$")
+_HEXISH = re.compile(r"^[0-9A-Fa-f]{40}$|^[0-9A-Fa-f]{64}$")
+
+
+def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
+    """(kind, sql, params) for a request the database can answer exactly; None otherwise."""
+    if path not in ("", "/"):
+        return None
+    pairs = parse_qsl(query, keep_blank_values=True)
+    params = dict(pairs)
+    if len(params) != len(pairs):
+        return None  # a repeated parameter
+    if set(params) == {"d"}:
+        return ("cert", CERT_SQL, [params["d"]]) if params["d"].isdigit() else None
+    kinds = [k for k in ("q", "O") if k in params]
+    if len(kinds) != 1 or params.get("output") != "json":
+        return None
+    kind = kinds[0]
+    if set(params) - {kind, "output", "exclude", "deduplicate"}:
+        return None
+    if params.get("exclude", "expired") != "expired" or params.get("deduplicate", "Y") != "Y":
+        return None
+    value = params[kind].strip()
+    if kind == "q":
+        # crt.sh's front end searches "%.example.com" as "example.com" (same rows, checked live);
+        # other % wildcards are left to the web API
+        if value.startswith("%."):
+            value = value[2:]
+        if "%" in value or not _DOMAIN_PATTERN.match(value) or _HEXISH.match(value):
+            return None
+    if not value:
+        return None
+    dedup = "deduplicate" in params
+    sql = SEARCH_SQL.format(identity=_IDENTITY[kind], expiry=_EXPIRY if "exclude" in params else "",
+                            join=_DEDUP_JOIN if dedup else "", dedup=_DEDUP_WHERE if dedup else "")
+    return ("search", sql, [value])
+
+
+def _timestamp(v: str | None) -> str | None:
+    return None if v is None else v.replace(" ", "T", 1)
+
+
+def search_json(columns: list[str], rows: list[list[str | None]]) -> bytes:
+    """Rows -> the web API's JSON, byte for byte (key order, compact separators, UTF-8)."""
+    idx = {c.lower(): i for i, c in enumerate(columns)}
+
+    def num(row, name):
+        v = row[idx[name]]
+        return None if v is None else int(v)
+
+    out = []
+    for r in rows:
+        out.append({
+            "issuer_ca_id": num(r, "issuer_ca_id"),
+            "issuer_name": r[idx["issuer_name"]],
+            "common_name": r[idx["common_name"]],
+            "name_value": r[idx["name_value"]],
+            "id": num(r, "id"),
+            "not_before": _timestamp(r[idx["not_before"]]),
+            "not_after": _timestamp(r[idx["not_after"]]),
+            "serial_number": r[idx["serial_number"]],
+            "result_count": num(r, "result_count"),
+        })
+    return json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def certificate_pem(bytea_text: str) -> bytes:
+    """A bytea column in text form (\\x...) -> PEM as crt.sh serves it (64-character lines)."""
+    if not bytea_text.startswith("\\x"):
+        raise ValueError("unexpected bytea format")
+    b64 = base64.b64encode(bytes.fromhex(bytea_text[2:])).decode()
+    lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+    return ("-----BEGIN CERTIFICATE-----\n" + "\n".join(lines) + "\n-----END CERTIFICATE-----\n").encode()
+
+
+_FULL = object()  # crt.sh's pooler refused the connection: worth one retry
+
+
+class CrtshDatabase:
+    def __init__(self, pool: OutboundPool):
+        self.pool = pool
+        self._idle: dict[str, list[tuple[PgConnection, float]]] = {}
+        self._failures = 0
+        self.paused_until = 0.0
+        self.answered = 0
+        self.fallbacks: dict[str, int] = {}
+
+    def _fallback(self, why: str) -> None:
+        self.fallbacks[why] = self.fallbacks.get(why, 0) + 1
+
+    def _park(self, iface: OutIface, conn: PgConnection) -> None:
+        self._idle.setdefault(iface.name, []).append((conn, time.monotonic()))
+
+    async def _connection(self, iface: OutIface, fresh: bool = False) -> tuple[PgConnection, bool]:
+        """(connection, reused)."""
+        idle = self._idle.get(iface.name) or []
+        while idle and not fresh:
+            conn, since = idle.pop()
+            if not conn.broken and time.monotonic() - since < MAX_IDLE:
+                return conn, True
+            await conn.close()
+        reader, writer = await self.pool.open_tcp(iface, HOST, PORT, CONNECT_TIMEOUT)
+        try:
+            return await PgConnection.start(reader, writer, USER, DBNAME, timeout=CONNECT_TIMEOUT), False
+        except BaseException:
+            writer.close()
+            raise
+
+    async def _query(self, iface: OutIface, sql: str, params: list[str]):
+        """Run on a reused connection if there is one; if that fails at connection level, once more on a new one."""
+        conn, reused = await self._connection(iface)
+        try:
+            return conn, await conn.query(sql, params, QUERY_TIMEOUT)
+        except PgError as e:
+            if not (reused and e.fatal):
+                e.conn = conn
+                raise
+            await conn.close()
+        conn, _ = await self._connection(iface, fresh=True)
+        try:
+            return conn, await conn.query(sql, params, QUERY_TIMEOUT)
+        except PgError as e:
+            e.conn = conn
+            raise
+
+    async def fetch(self, kind: str, sql: str, params: list[str]) -> UpstreamResponse | None:
+        """The answer from the database, or None: ask the web API instead."""
+        tried: set[str] = set()
+        for _ in range(2):
+            r = await self._fetch_once(kind, sql, params, tried)
+            if r is not _FULL:
+                return r
+        return None
+
+    async def _fetch_once(self, kind: str, sql: str, params: list[str], tried: set[str]):
+        if time.monotonic() < self.paused_until:
+            self._fallback("database paused after repeated failures")
+            return None
+        try:
+            iface = await self.pool.acquire(POOL_HOST, LIMITS, tried)
+            tried.add(iface.name)
+        except Exception:
+            self._fallback("every interface resting for the database")
+            return None
+        try:
+            conn, result = await self._query(iface, sql, params)
+        except Exception as e:  # noqa: BLE001 - any failure: the web API answers instead
+            conn = getattr(e, "conn", None)
+            fatal = not isinstance(e, PgError) or e.fatal
+            if isinstance(e, PgError) and "max_client_conn" in str(e) and len(tried) < 2:
+                # crt.sh's connection pooler is full for everyone right now; one more try, elsewhere
+                if conn is not None:
+                    await conn.close()
+                self._fallback("pooler full (max_client_conn), retried")
+                return _FULL
+            if conn is not None and fatal:
+                await conn.close()
+            elif conn is not None:
+                self._park(iface, conn)
+            self._failures += 1
+            if self._failures >= FAILURES_BEFORE_PAUSE:
+                self.paused_until = time.monotonic() + PAUSE
+                log.info("crt.sh database: %d failures in a row; web API only for %.0fs", self._failures, PAUSE)
+            if isinstance(e, PgError) and not e.fatal:
+                why = f"query failed ({e.code or 'error'}: {str(e)[:60]})"
+            elif isinstance(e, PgError):
+                why = f"connection failed ({e.code or str(e)[:60]})"
+            else:
+                why = "cannot connect"
+                self.pool.rest(POOL_HOST, iface, 60.0)  # not from this interface for a minute
+            log.info("crt.sh database via %s: %s: %s; asking the web API", iface.name, why, str(e).splitlines()[0][:160])
+            self._fallback(why)
+            return None
+        finally:
+            await self.pool.release(POOL_HOST, iface)
+        self._park(iface, conn)
+        self._failures = 0
+        if kind == "cert":
+            if not result.rows or result.rows[0][0] is None:
+                self._fallback("certificate not in the database")
+                return None  # let the web API answer (its own 404 page)
+            body, ctype = certificate_pem(result.rows[0][0]), "application/pkix-cert"
+        else:
+            body, ctype = search_json(result.columns, result.rows), "application/json"
+        self.answered += 1
+        return UpstreamResponse(200, "OK", [("Content-Type", ctype), ("X-Crtsh-Route", "database")], body,
+                                iface.name, HOST)
+
+    def stats(self) -> dict:
+        return {"answered": self.answered, "fallbacks": dict(self.fallbacks),
+                "paused_for": max(0, round(self.paused_until - time.monotonic()))}
+
+    async def close(self) -> None:
+        for conns in self._idle.values():
+            for c, _ in conns:
+                await c.close()
+        self._idle.clear()

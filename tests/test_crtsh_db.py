@@ -1,0 +1,241 @@
+"""crt.sh searches from its PostgreSQL database, with the web API as fallback."""
+
+import asyncio
+import json
+import struct
+import threading
+
+import httpx
+import pytest
+
+from sourcecache import crtsh_db
+
+from .conftest import free_port
+from .test_e2e import FAST, run, running
+
+CERT_DER = bytes(range(256)) * 3  # 768 bytes: several PEM lines
+ROWS = [
+    ["204411", "C=GB, O=Sectigo Limited, CN=Sectigo Public Server Authentication CA OV R36", "*.example.com",
+     "a.example.com\nexample.com", "27209383802", "2026-06-15 00:00:00", "2026-12-30 23:59:59",
+     "36c8213524b7847417eec3d5571b9baf", "1"],
+    ["16418", "C=US, O=Let's Encrypt, CN=R3", "b.example.com", "b.example.com", "1234", "2025-01-02 03:04:05",
+     "2025-04-02 03:04:04", "0a", "2"],
+]
+COLUMNS = ["issuer_ca_id", "issuer_name", "common_name", "name_value", "id", "not_before", "not_after",
+           "serial_number", "result_count"]
+API_JSON = (b'[{"issuer_ca_id":204411,"issuer_name":"C=GB, O=Sectigo Limited, CN=Sectigo Public Server Authentication '
+            b'CA OV R36","common_name":"*.example.com","name_value":"a.example.com\\nexample.com","id":27209383802,'
+            b'"not_before":"2026-06-15T00:00:00","not_after":"2026-12-30T23:59:59",'
+            b'"serial_number":"36c8213524b7847417eec3d5571b9baf","result_count":1},'
+            b'{"issuer_ca_id":16418,"issuer_name":"C=US, O=Let\'s Encrypt, CN=R3","common_name":"b.example.com",'
+            b'"name_value":"b.example.com","id":1234,"not_before":"2025-01-02T03:04:05",'
+            b'"not_after":"2025-04-02T03:04:04","serial_number":"0a","result_count":2}]')
+
+
+# -- translation and formatting ---------------------------------------------------------
+
+@pytest.mark.parametrize("query,kind", [
+    ("q=example.com&output=json", "search"),
+    ("output=json&q=%25.example.com&exclude=expired", "search"),
+    ("q=example.com&output=json&deduplicate=Y", "search"),
+    ("O=Comcast%20Corporation&output=json&exclude=expired", "search"),
+    ("d=27209383802", "cert"),
+])
+def test_translated(query, kind):
+    t = crtsh_db.translate("/", query)
+    assert t is not None and t[0] == kind
+
+
+@pytest.mark.parametrize("query", [
+    "q=example.com",                                  # HTML page, not JSON
+    "q=example.com&output=json&exclude=valid",        # unknown exclude
+    "q=example.com&output=json&match=LIKE",           # other search options
+    "q=example.com&O=Acme&output=json",               # two identities
+    "q=123456&output=json",                           # a certificate ID search
+    "q=" + "ab" * 32 + "&output=json",                # a SHA-256 search
+    "q=user@example.com&output=json",                 # an e-mail search
+    "q=%25example.com&output=json",                   # other wildcards: the web API
+    "q=a.%25.example.com&output=json",
+    "q=&output=json",
+    "d=abc",
+    "d=1&d=2",
+    "id=1",
+])
+def test_not_translated(query):
+    assert crtsh_db.translate("/", query) is None
+
+
+def test_search_sql_matches_crtsh():
+    _, sql, params = crtsh_db.translate("/", "q=%25.example.com&output=json&exclude=expired&deduplicate=Y")
+    assert params == ["example.com"]  # crt.sh's front end searches %.example.com as example.com
+    assert "LIMIT 10000" in sql and "ORDER BY NOT_BEFORE DESC, NAME_VALUE, ISSUER_NAME" in sql
+    assert "x509_notAfter(cai.CERTIFICATE) >= now()" in sql and "c2.ID IS NULL" in sql
+    _, sql, _ = crtsh_db.translate("/", "O=Acme&output=json")
+    assert "NAME_TYPE = '2.5.4.10'" in sql and "now()" not in sql and "c2" not in sql
+
+
+def test_json_is_byte_for_byte_the_api():
+    assert crtsh_db.search_json(COLUMNS, ROWS) == API_JSON
+    assert crtsh_db.search_json(COLUMNS, []) == b"[]"
+
+
+def test_certificate_pem():
+    pem = crtsh_db.certificate_pem("\\x" + CERT_DER.hex()).decode()
+    lines = pem.splitlines()
+    assert lines[0] == "-----BEGIN CERTIFICATE-----" and lines[-1] == "-----END CERTIFICATE-----"
+    assert all(len(ln) == 64 for ln in lines[1:-2]) and 0 < len(lines[-2]) <= 64 and pem.endswith("\n")
+
+
+# -- a fake crt.sh database ---------------------------------------------------------------
+
+class FakePg:
+    """Speaks enough of the PostgreSQL protocol: trust login, Parse/Bind/Describe/Execute/Sync."""
+
+    def __init__(self, mode="ok"):
+        self.mode = mode  # ok | error | close
+        self.queries: list[tuple[str, list[str]]] = []
+        self.port = free_port()
+        self.loop = asyncio.new_event_loop()
+        self.ready = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+        self.ready.wait(5)
+
+    def _run(self):
+        asyncio.set_event_loop(self.loop)
+
+        async def main():
+            await asyncio.start_server(self._client, "127.0.0.1", self.port)
+            self.ready.set()
+            await asyncio.Event().wait()
+        self.loop.run_until_complete(main())
+
+    @staticmethod
+    def msg(kind, payload=b""):
+        return kind + struct.pack("!i", len(payload) + 4) + payload
+
+    async def _client(self, reader, writer):
+        n = struct.unpack("!i", await reader.readexactly(4))[0]
+        await reader.readexactly(n - 4)
+        if self.mode == "close":
+            writer.close()
+            return
+        writer.write(self.msg(b"R", struct.pack("!i", 0)) + self.msg(b"S", b"server_version\x0016\x00")
+                     + self.msg(b"Z", b"I"))
+        sql, params = "", []
+        while True:
+            try:
+                head = await reader.readexactly(5)
+            except asyncio.IncompleteReadError:
+                return
+            kind, ln = head[:1], struct.unpack("!i", head[1:])[0]
+            body = await reader.readexactly(ln - 4)
+            if kind == b"P":
+                sql = body.split(b"\0")[1].decode()
+            elif kind == b"B":
+                pos = body.index(b"\0") + 1
+                pos = body.index(b"\0", pos) + 1
+                nfmt = struct.unpack("!h", body[pos:pos + 2])[0]
+                pos += 2 + 2 * nfmt
+                count = struct.unpack("!h", body[pos:pos + 2])[0]
+                pos += 2
+                params = []
+                for _ in range(count):
+                    size = struct.unpack("!i", body[pos:pos + 4])[0]
+                    params.append(body[pos + 4:pos + 4 + size].decode())
+                    pos += 4 + size
+            elif kind == b"S":
+                self.queries.append((sql, params))
+                if self.mode == "error":
+                    err = b"SERROR\x00C57014\x00Mcanceling statement due to statement timeout\x00\x00"
+                    writer.write(self.msg(b"E", err) + self.msg(b"Z", b"I"))
+                    continue
+                if "c.CERTIFICATE FROM certificate" in sql:
+                    cols, rows = ["certificate"], [["\\x" + CERT_DER.hex()]] if params[0] == "42" else []
+                else:
+                    cols, rows = COLUMNS, ROWS
+                out = self.msg(b"1") + self.msg(b"2")
+                desc = struct.pack("!h", len(cols)) + b"".join(
+                    c.encode() + b"\0" + struct.pack("!ihihih", 0, 0, 25, -1, -1, 0) for c in cols)
+                out += self.msg(b"T", desc)
+                for r in rows:
+                    out += self.msg(b"D", struct.pack("!h", len(r)) + b"".join(
+                        struct.pack("!i", len(v.encode())) + v.encode() for v in r))
+                writer.write(out + self.msg(b"C", b"SELECT 2\x00") + self.msg(b"Z", b"I"))
+            elif kind == b"X":
+                writer.close()
+                return
+
+
+def _db_config(upstream, pg):
+    base = f"http://127.0.0.1:{upstream.port}"
+    return {
+        "sources": [{"name": "crtsh", "limits": FAST, "crtsh_database": True}],
+        "upstream_override": {"crt.sh": base, "crt.sh:5432": f"127.0.0.1:{pg.port}"},
+    }
+
+
+def test_search_and_certificate_come_from_the_database(tmp_path, upstream):
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            r1 = await c.get("https://crt.sh/?q=example.com&output=json")
+            r2 = await c.get("https://crt.sh/?output=json&q=example.com")
+            assert r1.status_code == 200 and r1.content == API_JSON
+            assert r1.headers["x-source-cache"] == "MISS; source=crtsh" and r1.headers["x-crtsh-route"] == "database"
+            assert r2.headers["x-source-cache"] == "HIT; source=crtsh" and r2.content == API_JSON
+            cert = await c.get("https://crt.sh/?d=42")
+            assert cert.headers["content-type"] == "application/pkix-cert"
+            assert cert.text.startswith("-----BEGIN CERTIFICATE-----\n")
+            assert upstream.count() == 0  # the web API was never asked
+            assert pg.queries[0][1] == ["example.com"] and pg.queries[1][1] == ["42"]
+            st = await app.service.stats()
+            assert st["sources"]["crtsh"]["database"] == 2
+            assert st["crtsh_database"]["answered"] == 2
+
+    run(t())
+
+
+def test_database_errors_fall_back_to_the_web_api(tmp_path, upstream):
+    pg = FakePg(mode="error")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=example.com&output=json")
+            assert r.status_code == 200 and "x-crtsh-route" not in r.headers
+            assert json.loads(r.content)[0]["q"] == "q=example.com&output=json"  # the fake web API's answer
+            assert upstream.count() == 1 and len(pg.queries) == 1
+            fb = (await app.service.stats())["crtsh_database"]["fallbacks"]
+            assert any("57014" in k for k in fb), fb
+            # a certificate missing from the database: the web API answers (its own 404)
+            pg.mode = "ok"
+            await c.get("https://crt.sh/?d=7")
+            assert upstream.count() == 2
+
+    run(t())
+
+
+def test_unreachable_database_pauses_after_three_failures(tmp_path, upstream):
+    pg = FakePg(mode="close")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            for n in range(5):
+                r = await c.get(f"https://crt.sh/?q=host{n}.example.com&output=json")
+                assert r.status_code == 200
+            st = (await app.service.stats())["crtsh_database"]
+            assert st["answered"] == 0 and st["paused_for"] > 0
+            assert upstream.count() == 5
+
+    run(t())
+
+
+def test_untranslatable_queries_go_to_the_web_api(tmp_path, upstream):
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            await c.get("https://crt.sh/?q=example.com&output=json&match=LIKE")
+            assert upstream.count() == 1 and pg.queries == []
+
+    run(t())

@@ -197,3 +197,72 @@ def test_requests_to_one_host_spread_over_every_interface(live):
     after = {i["name"]: i["requests"] for i in live.stats()["interfaces"]}
     used = {name: after[name] - before.get(name, 0) for name in ifaces}
     assert all(n >= 2 for n in used.values()), used
+
+
+# -- crt.sh: database first, web API as fallback --------------------------------------
+
+def _crtsh_twice(live, url):
+    """The same request answered by crt.sh's web API (database paused) and by its database."""
+    from sourcecache import keys
+    from urllib.parse import urlsplit
+    svc = live.app.service
+    parts = urlsplit(url)
+    key = keys.http_key(keys.normalize(parts.scheme, parts.hostname, parts.port, parts.path or "/", parts.query))
+
+    def purge():
+        live.call(live.app.store.purge(key=key))
+
+    purge()
+    svc.crtsh.paused_until = time.monotonic() + 3600
+    try:
+        api = get(live, url, tries=2)
+    finally:
+        svc.crtsh.paused_until = 0
+    purge()
+    db = get(live, url, tries=1)
+    return api, db
+
+
+@pytest.mark.parametrize("url", [
+    "https://crt.sh/?q=example.com&output=json",
+    "https://crt.sh/?q=%25.example.org&output=json&exclude=expired",
+    "https://crt.sh/?q=example.net&output=json&deduplicate=Y",
+], ids=["q", "q-current", "q-dedup"])
+def test_crtsh_database_answers_exactly_like_the_web_api(live, url):
+    api, db = _crtsh_twice(live, url)
+    if db.headers.get("x-crtsh-route") != "database":
+        pytest.skip(f"crt.sh database unavailable: {live.app.service.crtsh.stats()['fallbacks']}")
+    assert db.status_code == 200 and state(db) == "MISS"
+    if api.status_code != 200 or "json" not in api.headers.get("content-type", ""):
+        pytest.skip(f"crt.sh web API answered {api.status_code}; database answered {len(db.json())} rows")
+    a, d = api.json(), db.json()
+    # the same certificates, the same fields; a certificate logged between the two requests may differ
+    ids_a, ids_d = {r["id"] for r in a}, {r["id"] for r in d}
+    assert len(ids_a ^ ids_d) <= max(2, len(ids_a) // 100), (len(ids_a), len(ids_d), sorted(ids_a ^ ids_d)[:10])
+    by_id = {r["id"]: r for r in a}
+    differ = [(r, by_id[r["id"]]) for r in d if r["id"] in by_id and r != by_id[r["id"]]]
+    assert not differ, differ[:3]
+    if len(a) == len(d) and ids_a == ids_d:
+        assert [r["id"] for r in a] == [r["id"] for r in d]  # same order
+        assert db.content == api.content  # byte for byte
+
+
+def test_crtsh_database_certificate_matches_the_web_api(live):
+    api, db = _crtsh_twice(live, "https://crt.sh/?d=26838621667")
+    if db.headers.get("x-crtsh-route") != "database":
+        pytest.skip(f"crt.sh database unavailable: {live.app.service.crtsh.stats()['fallbacks']}")
+    if api.status_code != 200:
+        pytest.skip(f"crt.sh web API answered {api.status_code}")
+    assert db.headers["content-type"] == api.headers["content-type"] == "application/pkix-cert"
+    assert db.content == api.content
+
+
+def test_crtsh_organisation_search_from_the_database(live):
+    """?O= searches are the ones crt.sh's web front end most often fails (502) on."""
+    r = get(live, "https://crt.sh/?O=Internet%20Corporation%20for%20Assigned%20Names%20and%20Numbers"
+                  "&output=json&exclude=expired", tries=1)
+    if r.headers.get("x-crtsh-route") != "database":
+        pytest.skip(f"crt.sh database unavailable: {live.app.service.crtsh.stats()['fallbacks']}")
+    rows = r.json()
+    assert rows and all(set(x) == {"issuer_ca_id", "issuer_name", "common_name", "name_value", "id",
+                                   "not_before", "not_after", "serial_number", "result_count"} for x in rows)

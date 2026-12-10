@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.3.0 — 2026-12-09
+
+- **crt.sh from its database first, web API as fallback** (as domainfinder does). crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts on organisation searches); its public PostgreSQL database (guest@crt.sh:5432/certwatch) answers the same searches. Requests whose web answer can be reproduced exactly are answered from the database with crt.sh's own SQL (from its `showSQL=Y` output: same row limit, order and columns, including `serial_number`) and formatted byte for byte like the web API: `?q=<domain>&output=json` and `?O=<organisation>&output=json`, each with optional `exclude=expired` and `deduplicate=Y`, and certificate downloads `?d=<id>`. A leading `%.` in `q` is searched as the plain domain, as crt.sh's front end does; other wildcards and every other request go to the web API. Any database failure sends that request to the web API; when crt.sh's connection pooler is full (`max_client_conn`) the query is retried once from another interface; three failures in a row pause the database for 10 minutes. Database connections go through the outbound interfaces like every other request, with a small built-in PostgreSQL client (libpq cannot choose its source interface). `crtsh_database: false` on the crtsh source turns it off. `/stats` shows `database` per source and a `crtsh_database` section (answers, fallback reasons, pause).
+- Live tests: the database's answers compared with the web API's for the same searches and certificate; domainfinder runs as it normally does (its own crt.sh database connection first).
+- Local test tooling (not in the repository): a live-test runner and a stall watchdog as systemd user services, like domainfinder's.
+
 ## 0.2.2 — 2026-12-09
 
 - **Fix:** an uncached plain-HTTP site that cannot be reached is no longer answered with sourcecache's own `502 Bad Gateway`; the client's connection is closed, as a direct connection would fail. domainfinder counted the made-up 502 as a live website ("active (HTTP 502)" through the proxy, "resolves, no web response" directly). Failed HTTPS tunnels already behaved this way.

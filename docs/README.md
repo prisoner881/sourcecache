@@ -133,6 +133,10 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `user_agent` | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
 | `min_ttl` | Floor on TTLs the source states (overrides `cache.min_ttl`, default `1d`); `0s` lets the source's headers or DNS TTLs shorten lifetimes freely. |
 
+## crt.sh: database first, web API as fallback
+
+crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts on organisation searches). sourcecache answers the searches it can reproduce exactly from crt.sh's public PostgreSQL database instead, with the SQL crt.sh itself runs and the web API's exact JSON: `?q=<domain>&output=json` and `?O=<organisation>&output=json` (optionally with `exclude=expired`, `deduplicate=Y`), and certificate downloads `?d=<id>`. Everything else, and any request the database cannot answer, goes to the web API. Answers are cached under the same keys either way. Database connections leave through the outbound interfaces. `crtsh_database: false` on the `crtsh` source turns this off.
+
 ## Seeding from domainfinder's cache
 
 `sourcecache import-domainfinder ~/domainfinder/domainfinder-cache.sqlite` copies domainfinder's cached HTTP answers into sourcecache's cache, so the first runs of every tool start warm. It applies the same rules as a live fetch and keeps each answer's original fetch time, so nothing lives longer than it would have. `--dry-run` shows what would be imported. Run it again at any time: answers older than what the cache holds are skipped.
