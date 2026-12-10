@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.5.1 — 2026-12-10
+
+- **Daily quotas rest until their reset**: per-source `rate_limit_reset_utc: "HH:MM"` rests a refused IP until the next reset instead of a fixed time (unless the source states a retry time). HackerTarget's free quota resets at 01:10 UTC, so a spent IP is not asked again until then (it was asked every hour and refused).
+
 ## 0.5.0 — 2026-12-10
 
 - **Every refusal is recorded** in the cache database (`rate_limit_event`, kept 30 days): time, source, host, interface, public IP, kind (`http_429`, `quota`, `blocked`, `home_redirect`, `whois`, `pooler_full`, `connect_error`), status, the start of the message, and when that IP may ask again, with where that time came from.

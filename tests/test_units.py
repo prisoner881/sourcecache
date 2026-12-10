@@ -178,6 +178,21 @@ def test_user_agent_replaces_only_generic_ones():
     assert upstream_headers(None, []) == []
 
 
+def test_daily_reset_rests_until_the_next_reset():
+    import datetime as dt
+    from sourcecache.service import seconds_until_utc
+    t = dt.datetime(2026, 12, 10, 20, 18, tzinfo=dt.timezone.utc).timestamp()  # 3:18 PM EST
+    assert seconds_until_utc(1, 10, t) == (4 * 3600 + 52 * 60)  # 01:10 UTC tomorrow
+    t = dt.datetime(2026, 12, 11, 0, 40, tzinfo=dt.timezone.utc).timestamp()
+    assert seconds_until_utc(1, 10, t) == 30 * 60
+    t = dt.datetime(2026, 12, 11, 1, 10, 30, tzinfo=dt.timezone.utc).timestamp()  # just after: tomorrow's
+    assert seconds_until_utc(1, 10, t) == 24 * 3600 - 30
+    ht = next(s for s in config.parse({}).sources if s.name == "hackertarget")
+    assert ht.rate_limit_reset_utc == (1, 10)
+    with pytest.raises(config.ConfigError):
+        config.parse({"sources": [{"name": "hackertarget", "rate_limit_reset_utc": "25:00"}]})
+
+
 def test_global_user_agent_for_every_source():
     c = config.parse({"user_agent": "Acme ops@example.com",
                       "sources": [{"name": "sec", "user_agent": "SEC-specific a@b.c"}]})

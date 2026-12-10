@@ -35,6 +35,16 @@ GENERIC_UA = re.compile(
     r"|libwww-perl|node-fetch|undici|axios|node)\b", re.IGNORECASE)
 
 
+def seconds_until_utc(hour: int, minute: int, now: float | None = None) -> float:
+    """Seconds until the next HH:MM UTC (a daily quota's reset), at least a minute."""
+    import datetime as _dt
+    now_dt = _dt.datetime.fromtimestamp(time.time() if now is None else now, _dt.timezone.utc)
+    nxt = now_dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if nxt <= now_dt:
+        nxt += _dt.timedelta(days=1)
+    return max(60.0, (nxt - now_dt).total_seconds())
+
+
 def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """The request headers to send upstream: the client's, with a generic User-Agent replaced."""
     if source is None or not source.user_agent:
@@ -272,9 +282,10 @@ class CacheService:
         message (often a 200), a listed status (403 on scraped sites), a redirect to the home page."""
         if source is None or not (source.rate_limit_body or source.rate_limit_status or source.rate_limit_home_redirect):
             return None
-        cooldown = source.rate_limit_cooldown  # None: the stated retry time, else outbound.default_cooldown
-
         def check(resp: UpstreamResponse) -> tuple[float, str] | None:
+            # how long to rest when the source states no retry time itself
+            cooldown = (seconds_until_utc(*source.rate_limit_reset_utc) if source.rate_limit_reset_utc
+                        else source.rate_limit_cooldown)
             if resp.status in source.rate_limit_status:
                 return cooldown, "blocked"
             if (source.rate_limit_home_redirect and req is not None and 300 <= resp.status < 400

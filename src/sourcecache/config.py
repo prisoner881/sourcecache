@@ -97,6 +97,7 @@ class Source:
     rate_limit_cooldown: float | None = None  # rest per interface after one; None: Retry-After or default_cooldown
     rate_limit_status: tuple[int, ...] = ()  # statuses that mean "this IP is refused" (403 for scraped sites)
     rate_limit_home_redirect: bool = False  # a redirect to the site's home page means "this IP is refused"
+    rate_limit_reset_utc: tuple[int, int] | None = None  # a daily quota's reset (UTC): rest until then
     cache_post: bool = False  # cache POSTs keyed on their body (read-only APIs such as DoH)
     honor_no_store: bool = False
     min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
@@ -233,6 +234,12 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         except re.error as e:
             raise ConfigError(f"source {name}: rate_limit_body {pat!r}: {e}") from None
     rl_cool = raw.get("rate_limit_cooldown")
+    reset = raw.get("rate_limit_reset_utc")
+    if reset is not None:
+        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(reset))
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            raise ConfigError(f"source {name}: rate_limit_reset_utc: expected HH:MM (UTC), got {reset!r}")
+        reset = (int(m.group(1)), int(m.group(2)))
     return Source(
         name=name,
         hosts=hosts,
@@ -248,6 +255,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         rate_limit_body=rl_body,
         rate_limit_status=tuple(int(s) for s in raw.get("rate_limit_status", []) or []),
         rate_limit_home_redirect=bool(raw.get("rate_limit_home_redirect", False)),
+        rate_limit_reset_utc=reset,
         rate_limit_cooldown=None if rl_cool is None else duration(rl_cool, f"source {name}: rate_limit_cooldown"),
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
