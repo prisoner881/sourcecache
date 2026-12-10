@@ -94,3 +94,78 @@ def test_availability_is_restored_after_a_restart(tmp_path, upstream):
             assert "127.0.0.1" not in upstream.addresses("q=d")
 
     run(t())
+
+
+def _backoff_cfg(upstream, **outbound):
+    cfg = _cfg(upstream, rate_limit_status=[403])
+    from .test_e2e import LOOPS
+    cfg["outbound"] = {"interfaces": [{"name": f"lo{i}", "address": a} for i, a in enumerate(LOOPS)],
+                       "public_ip_check": {"url": None}, "read_timeout": "5s", **outbound}
+    return cfg
+
+
+ALL3 = "forbid_from=127.0.0.1,127.0.0.2,127.0.0.3"
+
+
+def test_tries_are_capped_and_a_refusing_host_rests_everywhere(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=2, host_backoff="30m")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get(f"https://crt.sh/?q=cap&output=json&{ALL3}")
+            assert r.status_code == 403
+            assert upstream.count("q=cap") == 2  # the cap, not all three interfaces
+            st = await app.service.stats()
+            rests = st["resting"]["crt.sh"]
+            assert set(rests) == {"lo0", "lo1", "lo2"}  # host-wide: the untried one too
+            assert all(1790 < v <= 1800 for v in rests.values())
+            assert st["rotation"]["crt.sh"]["refused_everywhere"] == 1
+            r = await c.get("https://crt.sh/?q=next&output=json")
+            assert r.status_code == 503 and upstream.count("q=next") == 0  # not asked while it rests
+            events, avail = await _rows(app)
+            hb = [e for e in events if e["kind"] == "host_backoff"]
+            assert len(hb) == 1 and hb[0]["interface"] == "*" and hb[0]["status"] == 1
+
+    run(t())
+
+
+def test_host_backoff_doubles_survives_restarts_and_resets_on_success(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m")
+
+    def clear(app):  # let the host be asked again without waiting
+        for st in app.pool._state.values():
+            st.rest_until = 0.0
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            await c.get(f"https://crt.sh/?q=x1&output=json&{ALL3}")
+            assert app.pool.host_streak["crt.sh"] == 1
+            clear(app)
+            await c.get(f"https://crt.sh/?q=x2&output=json&{ALL3}")
+            rests = (await app.service.stats())["resting"]["crt.sh"]
+            assert all(3590 < v <= 3600 for v in rests.values())  # 30 min doubled
+            await app.pool.flush_refusals()
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):  # a new process
+            assert app.pool.host_streak["crt.sh"] == 2
+            rests = (await app.service.stats())["resting"]["crt.sh"]
+            assert set(rests) == {"lo0", "lo1", "lo2"}  # the host-wide rest was restored
+            clear(app)
+            await c.get(f"https://crt.sh/?q=x3&output=json&{ALL3}")
+            assert all(7190 < v <= 7200 for v in (await app.service.stats())["resting"]["crt.sh"].values())
+            clear(app)
+            r = await c.get("https://crt.sh/?q=ok&output=json")
+            assert r.status_code == 200 and "crt.sh" not in app.pool.host_streak  # answered: starts over
+
+    run(t())
+
+
+def test_backoff_is_capped(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m", host_backoff_max="1h")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            app.pool.host_streak["crt.sh"] = 10
+            await c.get(f"https://crt.sh/?q=y&output=json&{ALL3}")
+            assert all(v <= 3600 for v in (await app.service.stats())["resting"]["crt.sh"].values())
+
+    run(t())

@@ -41,6 +41,9 @@ outbound:
   connect_timeout: 15s
   read_timeout: 120s
   default_cooldown: 60s     # how long an interface rests for a host after a 429 without Retry-After
+  max_tries: 10             # interfaces one request may try after refusals before giving the refusal back
+  host_backoff: 30m         # a host that refused every interface tried rests on ALL interfaces this long,
+  host_backoff_max: 1d      #   doubling each time it happens again (reset when it answers), up to this
   default_limits: {concurrency: 4, interval: 0s}
 
 passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (direct) or refuse (reject)

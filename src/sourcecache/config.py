@@ -157,6 +157,9 @@ class Config:
     connect_timeout: float = 15.0
     read_timeout: float = 120.0
     default_cooldown: float = 60.0
+    max_tries: int = 10  # interfaces one request may try before its refusal goes back to the tool
+    host_backoff: float = 1800.0  # a host that refused every interface tried rests on all of them this long,
+    host_backoff_max: float = 86400.0  # doubling each time it happens again, up to this
     default_limits: Limits = field(default_factory=Limits)
 
     passthrough: str = "direct"  # direct | reject: CONNECTs to hosts that are not cached
@@ -345,6 +348,11 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.connect_timeout = duration(out.get("connect_timeout", "15s"), "outbound.connect_timeout")
     c.read_timeout = duration(out.get("read_timeout", "120s"), "outbound.read_timeout")
     c.default_cooldown = duration(out.get("default_cooldown", "60s"), "outbound.default_cooldown")
+    c.max_tries = int(out.get("max_tries", 10))
+    if c.max_tries < 1:
+        raise ConfigError("outbound.max_tries: at least 1")
+    c.host_backoff = duration(out.get("host_backoff", "30m"), "outbound.host_backoff")
+    c.host_backoff_max = duration(out.get("host_backoff_max", "1d"), "outbound.host_backoff_max")
     c.default_limits = Limits.parse(out.get("default_limits"))
 
     c.passthrough = str(merged.get("passthrough", "direct"))

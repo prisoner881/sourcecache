@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import time
 
 from .admin import AdminServer
 from .certs import Authority
@@ -39,6 +40,8 @@ class App:
         self.pool = OutboundPool(c)
         await self.pool.start(check_public_ips=self.check_public_ips)
         self.pool.sink = self.store.record_refusal
+        # host-wide rests double while a host keeps refusing; a quiet day starts it over
+        self.pool.host_streak.update(await self.store.host_streaks(time.time() - 86400))
         n = self.pool.restore_availability(await self.store.availability())
         if n:
             log.info("%d host/interface pair(s) still unavailable from earlier refusals; resting them", n)

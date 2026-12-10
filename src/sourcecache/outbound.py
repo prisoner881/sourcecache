@@ -154,6 +154,7 @@ class OutboundPool:
         self.rotation: dict[str, Counter] = {}
         # every refusal goes to the cache database (rate_limit_event, availability) through this
         self.sink = None  # async callable(event dict); set by the app
+        self.host_streak: dict[str, int] = {}  # host-wide rests in a row, per host (restored from the database)
         self._sink_tasks: set[asyncio.Task] = set()
 
     # -- start-up ----------------------------------------------------------------------
@@ -340,19 +341,23 @@ class OutboundPool:
         now_m = time.monotonic()
         resting_before = any(st.rest_until > now_m for (h, _), st in self._state.items() if h == host)
         while True:
-            try:
-                iface = await self.acquire(host, limits, tried)
-            except AllInterfacesResting as e:
-                if last_429 is not None or last_error is not None:
-                    rot["refused_everywhere"] += 1
-                    log.info("%s: refused on every interface tried (%s)", host, ", ".join(sorted(tried)))
-                else:
-                    rot["all_resting"] += 1
-                if last_429 is not None:
+            refused_so_far = last_429 is not None or last_error is not None
+            give_up = refused_so_far and len(tried) >= self.config.max_tries
+            if not give_up:
+                try:
+                    iface = await self.acquire(host, limits, tried)
+                except AllInterfacesResting as e:
+                    if not refused_so_far:
+                        rot["all_resting"] += 1
+                        return _resting_answer(host, e.retry_after)
+                    give_up = True
+            if give_up:
+                rot["refused_everywhere"] += 1
+                log.info("%s: refused on every interface tried (%d: %s)", host, len(tried), ", ".join(sorted(tried)))
+                if last_429 is not None:  # real refusals, not only connection failures: the host rests everywhere
+                    self.back_off_host(host, source)
                     return last_429
-                if last_error is not None:
-                    raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
-                return _resting_answer(host, e.retry_after)
+                raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
             tried.add(iface.name)
             try:
                 resp = await self._send(iface, method, url, headers, body, host)
@@ -391,6 +396,7 @@ class OutboundPool:
                 rot["refusals"] += 1
                 last_429 = resp
                 continue
+            self.host_streak.pop(host, None)  # it answers: the next host-wide rest starts short again
             if last_429 is not None or last_error is not None:
                 rot["rescued"] += 1
                 log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
@@ -460,6 +466,27 @@ class OutboundPool:
         if self._sink_tasks:
             await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
 
+    def back_off_host(self, host: str, source: str | None = None) -> float:
+        """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time."""
+        streak = self.host_streak.get(host, 0) + 1
+        self.host_streak[host] = streak
+        wait = min(self.config.host_backoff * 2 ** (streak - 1), self.config.host_backoff_max)
+        now_m = time.monotonic()
+        for i in self.ifaces:
+            st = self._st(host, i)
+            st.rest_until = max(st.rest_until, now_m + wait)
+        log.info("%s refused every interface tried: resting it on all %d for %.0f min (time %d in a row)",
+                 host, len(self.ifaces), wait / 60, streak)
+        if self.sink is not None:
+            now = time.time()
+            event = dict(at=now, source=source, host=host, interface="*", public_ip=None, kind="host_backoff",
+                         status=streak, detail=f"refused on every interface tried; time {streak} in a row",
+                         retry_at=now + wait, retry_from=f"host backoff x{streak}")
+            task = asyncio.get_running_loop().create_task(self._emit(event))
+            self._sink_tasks.add(task)
+            task.add_done_callback(self._sink_tasks.discard)
+        return wait
+
     def restore_availability(self, rows: list[dict]) -> int:
         """Rest interfaces until the times the database expects hosts to accept them again."""
         now_m, now_w = time.monotonic(), time.time()
@@ -467,14 +494,17 @@ class OutboundPool:
         for row in rows:
             if row["available_at"] <= now_w:
                 continue
-            iface = next((i for i in self.ifaces if self.public_ip(i) and self.public_ip(i) == row["ip_key"]), None)
-            if iface is None:  # public IP unknown here (no check): the interface it was recorded on
-                iface = next((i for i in self.ifaces if i.name == row["interface"]), None)
-            if iface is None:
-                continue
-            st = self._state.setdefault((row["host"], iface.name), _HostIfaceState())
-            st.rest_until = max(st.rest_until, now_m + row["available_at"] - now_w)
-            n += 1
+            if row["interface"] == "*":  # a host-wide rest: every interface
+                targets = list(self.ifaces)
+            else:
+                iface = next((i for i in self.ifaces if self.public_ip(i) and self.public_ip(i) == row["ip_key"]), None)
+                if iface is None:  # public IP unknown here (no check): the interface it was recorded on
+                    iface = next((i for i in self.ifaces if i.name == row["interface"]), None)
+                targets = [iface] if iface is not None else []
+            for iface in targets:
+                st = self._state.setdefault((row["host"], iface.name), _HostIfaceState())
+                st.rest_until = max(st.rest_until, now_m + row["available_at"] - now_w)
+                n += 1
         return n
 
     # -- reporting ---------------------------------------------------------------------

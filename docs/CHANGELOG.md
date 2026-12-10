@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.6.0 — 2026-12-10
+
+- **At most `outbound.max_tries` interfaces per request** (default 10). With 47 public IPs, a refused request was tried on every one; now its refusal goes back to the tool after 10.
+- **A host that refuses every interface tried rests on all interfaces** for `outbound.host_backoff` (default 30 min), doubling each time it happens again (1 h, 2 h, ...) up to `outbound.host_backoff_max` (default 1 day), and starting over once it answers. Only real refusals count, not connection failures. Recorded as a `host_backoff` event (interface `*`) and restored at start, with the doubling count from the last day's events.
+
 ## 0.5.2 — 2026-12-10
 
 - Rotation stats: `rescued_later` counts answers from one interface while others rest after earlier refusals from that host (`rescued` only counted rescues within one request). Found when HackerTarget, its quota spent on the first five VLANs, answered from a newly added one.

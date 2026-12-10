@@ -123,6 +123,7 @@ class Store(Protocol):
     async def record_refusal(self, event: dict) -> None: ...
     async def availability(self, now: float | None = None) -> list[dict]: ...
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]: ...
+    async def host_streaks(self, since: float) -> dict[str, int]: ...
     async def close(self) -> None: ...
 
 
@@ -312,6 +313,15 @@ class SQLiteStore:
                 " WHERE available_at > ? ORDER BY host, ip_key", (now,)).fetchall()
             return [dict(zip(("host", "ip_key", "interface", "source", "available_at", "reason", "updated_at"), r))
                     for r in rows]
+        return await self._run(q)
+
+    async def host_streaks(self, since: float) -> dict[str, int]:
+        """Per host, the latest host-wide rest's place in its run (kept in the event's status)."""
+        def q() -> dict[str, int]:
+            rows = self._conn().execute(
+                "SELECT host, status FROM rate_limit_event WHERE kind = 'host_backoff' AND at >= ? ORDER BY at",
+                (since,)).fetchall()
+            return {h: int(s or 1) for h, s in rows}
         return await self._run(q)
 
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]:
