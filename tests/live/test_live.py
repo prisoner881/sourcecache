@@ -65,9 +65,21 @@ def skip_if_rate_limited(live, url, source, r):
     pytest.skip(f"{source}: upstream rate limit ({r.status_code}); nothing cached")
 
 
+def skip_if_upstream_error_page(live, url, source, status, r, **kw):
+    """An upstream error page instead of the expected answer (crt.sh sometimes sends an HTML 404).
+    sourcecache must not cache it: ask again and check it is not served from the cache."""
+    ctype = r.headers.get("content-type", "")
+    if r.status_code == status or "html" not in ctype.lower():
+        return
+    again = get(live, url, tries=1, **kw)
+    assert state(again) != "HIT", f"{source}: an upstream HTML {r.status_code} page was cached"
+    pytest.skip(f"{source}: upstream sent an HTML {r.status_code} page; not cached")
+
+
 def miss_then_hit(live, url, source, status, **kw):
     r1 = get(live, url, **kw)
     skip_if_rate_limited(live, url, source, r1)
+    skip_if_upstream_error_page(live, url, source, status, r1, **kw)
     assert r1.status_code == status, f"{url}: {r1.status_code} {r1.headers.get('x-source-cache')} {r1.text[:200]}"
     assert state(r1) in ("MISS", "HIT"), r1.headers.get("x-source-cache")
     assert f"source={source}" in r1.headers["x-source-cache"]

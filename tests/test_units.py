@@ -105,6 +105,21 @@ def test_effective_ttl_is_the_shortest():
     assert ttl.effective(40 * 86400, 30 * 86400) == 30 * 86400
 
 
+def test_html_404_from_a_json_source_is_not_a_negative_answer():
+    c = config.parse({})
+    crtsh = next(s for s in c.sources if s.name == "crtsh")
+    rdap = next(s for s in c.sources if s.name == "rdap_domain")
+    html = b'<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><head><title>404 Not Found</title>'
+    v = validate.check(crtsh, 404, {"content-type": "text/html; charset=iso-8859-1"}, html)
+    assert not v.store and "HTML" in v.reason
+    assert not validate.check(crtsh, 404, {}, html).store  # sniffed without a content type
+    v = validate.check(rdap, 404, {"content-type": "application/rdap+json"}, b'{"errorCode": 404}')
+    assert v.store and v.negative
+    assert validate.check(rdap, 404, {}, b"").store  # an empty 404 is still "not found"
+    anyv = next(s for s in c.sources if s.validate == "any")
+    assert validate.check(anyv, 404, {"content-type": "text/html"}, html).store
+
+
 def test_min_ttl_floors_stated_ttls_only():
     day = 86400.0
     # SEC-style max-age=13 cannot cut a 1d source below the 1d floor

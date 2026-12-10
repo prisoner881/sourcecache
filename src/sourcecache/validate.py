@@ -53,6 +53,14 @@ def _rdap(body: bytes) -> str:
     return ""
 
 
+def _looks_like_html(headers: dict[str, str], body: bytes) -> bool:
+    ctype = headers.get("content-type", "").split(";")[0].strip().lower()
+    if ctype in ("text/html", "application/xhtml+xml"):
+        return True
+    start = body[:512].lstrip().lower()
+    return start.startswith((b"<!doctype html", b"<html"))
+
+
 def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> Verdict:
     """Decide whether an upstream answer may be stored. ``headers`` keys are lower case."""
     if status not in source.cache_status:
@@ -62,6 +70,11 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> 
             return Verdict(False, reason=f"redirect {status} without Location")
         return Verdict(True)
     if status in source.negative_status:
+        # A JSON or RDAP API answers "not found" in its own format. An HTML page
+        # (crt.sh sometimes sends Apache's 404 page for a valid query) is a
+        # transient server error: caching it would hide real data for negative_ttl.
+        if source.validate in ("json", "json_array", "rdap") and _looks_like_html(headers, body):
+            return Verdict(False, reason=f"status {status} with an HTML error page")
         return Verdict(True, negative=True)
 
     head = body[:4096].decode("utf-8", "replace")

@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.1.1 — 2026-12-09
+
+- **Fix:** a 404/410 with an HTML body from a source that validates JSON or RDAP is no longer cached as a "not found" answer. Live testing caught crt.sh intermittently answering a valid query with Apache's HTML 404 page; sourcecache stored it for the negative TTL (1h), so every tool would have been told "not found" for that query until it expired.
+
 ## 0.1.0 — 2026-12-09
 
 - **Minimum TTL**: new `cache.min_ttl` (default `1d`) and per-source `min_ttl`. A TTL stated by the answer (Cache-Control/Expires, DNS record TTLs) can still shorten a lifetime, but not below this floor, and the floor never raises a lifetime above the source's `ttl`/`negative_ttl` or `cache.max_ttl`. Live testing found www.sec.gov sending `max-age=13` and query.wikidata.org `max-age=300`, which cut their 1d and 7d TTLs to seconds and minutes. Set `min_ttl: 0s` for the old behaviour.
