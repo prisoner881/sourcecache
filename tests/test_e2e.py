@@ -336,6 +336,19 @@ def test_home_page_redirect_moves_to_another_interface(tmp_path, upstream):
     run(t())
 
 
+def test_a_home_page_redirect_is_not_counted_as_a_rescue(tmp_path, upstream):
+    extra = _rotating(upstream, rate_limit_status=[403], rate_limit_cooldown="1h")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            await c.get("https://crt.sh/?q=a&output=json&forbid_from=127.0.0.1")  # lo0 rests
+            await c.get("https://crt.sh/sub/1/x?output=json&home_from=127.0.0.2,127.0.0.3")  # site "down"
+            rot = (await app.service.stats())["rotation"]["crt.sh"]
+            assert rot.get("rescued_later", 0) == 0
+
+    run(t())
+
+
 def test_rests_survive_a_restart(tmp_path, upstream):
     extra = _rotating(upstream, rate_limit_status=[403], rate_limit_cooldown="1h")
 

@@ -396,12 +396,13 @@ class OutboundPool:
                 rot["refusals"] += 1
                 last_429 = resp
                 continue
-            self.host_streak.pop(host, None)  # it answers: the next host-wide rest starts short again
-            if last_429 is not None or last_error is not None:
-                rot["rescued"] += 1
-                log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
-            elif resting_before:
-                rot["rescued_later"] += 1  # other IPs were resting after earlier refusals; this one answered
+            if _is_answer(resp, url):
+                self.host_streak.pop(host, None)  # it answers: the next host-wide rest starts short again
+                if last_429 is not None or last_error is not None:
+                    rot["rescued"] += 1
+                    log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
+                elif resting_before:
+                    rot["rescued_later"] += 1  # other IPs were resting after earlier refusals; this one answered
             return resp
 
     # -- raw TCP (WHOIS) ---------------------------------------------------------------
@@ -523,6 +524,18 @@ class OutboundPool:
             "resting": resting,
             "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
+
+
+def _is_answer(resp: UpstreamResponse, url: str) -> bool:
+    """A real answer, for the rotation counts: a 2xx, or a redirect somewhere other than the home page
+    (dnshistory on hiatus sends every page to its home page: not an answer)."""
+    if 200 <= resp.status < 300:
+        return True
+    if 300 <= resp.status < 400:
+        from .validate import redirects_to_home_page
+        p = urlsplit(url)
+        return not redirects_to_home_page(resp.header("location") or "", p.hostname, p.path or "/")
+    return False
 
 
 def _resting_answer(host: str, retry_after: float) -> UpstreamResponse:
