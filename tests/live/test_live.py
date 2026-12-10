@@ -196,12 +196,14 @@ def run_domainfinder(tmp_path, name, env_extra):
     env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")} | env_extra
     t0 = time.monotonic()
     p = subprocess.run([str(DOMAINFINDER), DF_SEED, "--no-cache", "--no-crtsh-db", "--max-candidates", "60",
-                        "--no-review", "-o", str(out)],
+                        "-o", str(out)],
                        env=env, cwd=DOMAINFINDER.parents[2], capture_output=True, text=True, timeout=1800)
     assert p.returncode == 0, p.stderr[-2000:]
     doc = json.loads(out.read_text())
-    owned = {r.get("domain_ascii") or r["domain"] for r in doc["owned"]}
-    return owned, time.monotonic() - t0
+    # every verified candidate with its verdict and score (rejected ones too: a seed may own nothing new)
+    verdicts = {(r.get("domain_ascii") or r["domain"]): (section, r.get("score"))
+                for section in ("owned", "needs_review", "rejected") for r in doc.get(section) or []}
+    return verdicts, time.monotonic() - t0
 
 
 @pytest.mark.skipif(os.environ.get("SOURCECACHE_TEST_DOMAINFINDER") != "1" or not DOMAINFINDER.exists(),
@@ -217,10 +219,12 @@ def test_domainfinder_matches_direct_and_hits_the_cache(live, tmp_path):
     second, t2 = run_domainfinder(tmp_path, "proxy2", proxied)
     hits_after = sum(s["hits"] for s in live.stats()["sources"].values())
     direct, t3 = run_domainfinder(tmp_path, "direct", {})
-    print(f"\ndomainfinder {DF_SEED}: proxy1 {t1:.0f}s {len(first)} owned, proxy2 {t2:.0f}s {len(second)} owned, "
-          f"direct {t3:.0f}s {len(direct)} owned; cache hits +{hits_after - hits_before}")
+    owned = lambda v: sum(1 for s, _ in v.values() if s == "owned")
+    print(f"\ndomainfinder {DF_SEED}: proxy1 {t1:.0f}s, proxy2 {t2:.0f}s, direct {t3:.0f}s; "
+          f"{len(direct)} verified, {owned(direct)} owned; cache hits +{hits_after - hits_before}")
     print("per source:", {k: (v["hits"], v["misses"], v["not_stored"]) for k, v in live.stats()["sources"].items()})
-    assert first, "domainfinder found nothing through the proxy"
+    assert first, "domainfinder verified no candidates through the proxy"
     assert hits_after > hits_before, "second domainfinder run produced no cache hits"
-    assert first == second == direct, {"proxy_only": sorted((first | second) - direct),
-                                       "direct_only": sorted(direct - (first | second))}
+    for name, run in (("proxy1", first), ("proxy2", second)):
+        differ = {d: (run.get(d), direct.get(d)) for d in set(run) | set(direct) if run.get(d) != direct.get(d)}
+        assert not differ, f"{name} differs from the direct run: {differ}"
