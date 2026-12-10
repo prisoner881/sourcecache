@@ -49,8 +49,23 @@ def state(r):
     return r.headers.get("x-source-cache", "").split(";")[0]
 
 
+def rate_limited(r) -> bool:
+    """The upstream's own 429, or sourcecache's 503 while every interface rests for that host."""
+    return r.status_code == 429 or (r.status_code == 503 and b"rate-limited" in r.content)
+
+
+def skip_if_rate_limited(live, url, source, r):
+    """Upstream quotas are not sourcecache failures: check nothing was cached, then skip."""
+    if not rate_limited(r):
+        return
+    assert state(r) != "HIT"
+    assert not live.sql("SELECT 1 FROM cache_entry WHERE source = ? AND status IN (429, 503)", source)
+    pytest.skip(f"{source}: upstream rate limit ({r.status_code}); nothing cached")
+
+
 def miss_then_hit(live, url, source, status, **kw):
     r1 = get(live, url, **kw)
+    skip_if_rate_limited(live, url, source, r1)
     assert r1.status_code == status, f"{url}: {r1.status_code} {r1.headers.get('x-source-cache')} {r1.text[:200]}"
     assert state(r1) in ("MISS", "HIT"), r1.headers.get("x-source-cache")
     assert f"source={source}" in r1.headers["x-source-cache"]

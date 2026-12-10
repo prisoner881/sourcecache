@@ -50,7 +50,7 @@ class Live:
     def __init__(self, tmp: Path, user_agent: str | None):
         self.tmp = tmp
         self.user_agent = user_agent
-        self.proxy_port, self.admin_port = free_port(), free_port()
+        self.proxy_port, self.admin_port, self.whois_port = free_port(), free_port(), free_port()
         certs.create_ca(tmp / "ca.pem", tmp / "ca.key")
         sources = [{"name": n, "user_agent": user_agent} for n in ("sec", "sec_archives", "wikidata")] \
             if user_agent else []
@@ -59,6 +59,8 @@ class Live:
             "ca": {"cert": "ca.pem", "key": "ca.key"},
             "database": {"path": "cache.sqlite"},
             "outbound": {"interfaces": configured_interfaces(), "public_ip_check": {"url": None}},
+            "whois": {"listeners": [{"listen": f"127.0.0.1:{self.whois_port}",
+                                     "server": "whois.verisign-grs.com"}]},
             "sources": sources,
         }, base_dir=tmp)
         self.loop = asyncio.new_event_loop()
