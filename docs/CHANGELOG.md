@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.6.1 — 2026-12-10
+
+- dnshistory.org no longer rotates interfaces on a redirect to its home page. The site is on hiatus ("We are currently taking a hiatus"): every page redirects to that notice, from every IP. 0.4.0 took the redirect for a per-IP block, so each request was retried on up to every interface. A redirect to the home page is still never cached. The live test reports the hiatus.
+
 ## 0.6.0 — 2026-12-10
 
 - **At most `outbound.max_tries` interfaces per request** (default 10). With 47 public IPs, a refused request was tried on every one; now its refusal goes back to the tool after 10.

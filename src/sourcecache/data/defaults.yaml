@@ -170,7 +170,9 @@ sources:
     limits: {concurrency: 1, interval: 2s}
     rate_limit_status: [403]           # a per-IP block: next interface
     rate_limit_cooldown: 1h
-    rate_limit_home_redirect: true    # dnshistory sends refused IPs to its home page
+    # No rate_limit_home_redirect: on 2026-12-10 every page redirected to the home page because the site
+    # was on hiatus ("We are currently taking a hiatus"), not because an IP was refused. Rotating
+    # through interfaces only multiplied requests to a site that was down.
 
   - name: rapiddns                    # hypermass (scrape)
     hosts: [rapiddns.io]

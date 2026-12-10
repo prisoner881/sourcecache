@@ -89,6 +89,9 @@ def test_fragile_source_is_cached_or_its_refusal_is_not(live, url, source):
             assert not any("home page" in k for k in refused)
             return  # a real redirect, cached like an answer
         assert any("home page" in k for k in refused), (r1.headers.get("location"), refused)
+        home = live.client.get(r1.headers.get("location") or url, follow_redirects=False)
+        if "hiatus" in home.text.lower() or "maintenance" in home.text.lower():
+            pytest.skip(f"{source}: the site is offline (its home page says it is on hiatus or in maintenance)")
         pytest.skip(f"{source}: redirected to its home page ({r1.headers.get('location')}); not cached")
     before = live.stats()["sources"].get(source, {})
     r2 = get(live, url, tries=1)
