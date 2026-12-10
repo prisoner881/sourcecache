@@ -79,13 +79,20 @@ def skip_if_upstream_error_page(live, url, source, status, r, **kw):
     pytest.skip(f"{source}: upstream sent an HTML {r.status_code} page; not cached")
 
 
-def miss_then_hit(live, url, source, status, **kw):
+def miss_then_hit(live, url, source, status, fresh=False, **kw):
+    """The answer is cached: the second request is a hit with the same body. The cache persists
+    between runs, so the first may already be a hit; ``fresh`` clears the entry first and
+    requires a miss (for tests about what comes back from upstream)."""
+    if fresh:
+        live.purge_url(url)
     r1 = get(live, url, **kw)
     skip_if_rate_limited(live, url, source, r1)
     skip_if_upstream_error_page(live, url, source, status, r1, **kw)
     assert r1.status_code == status, f"{url}: {r1.status_code} {r1.headers.get('x-source-cache')} {r1.text[:200]}"
-    assert state(r1) in ("MISS", "HIT"), r1.headers.get("x-source-cache")
+    assert state(r1) in (("MISS",) if fresh else ("MISS", "HIT")), r1.headers.get("x-source-cache")
     assert f"source={source}" in r1.headers["x-source-cache"]
+    if state(r1) == "HIT":
+        assert r1.headers.get("age", "").isdigit()  # served from the persistent cache
     r2 = get(live, url, **kw)
     assert r2.status_code == status
     assert r2.headers["x-source-cache"] == f"HIT; source={source}"
@@ -120,9 +127,16 @@ def test_uncached_host_is_tunnelled_with_its_real_certificate(live):
 
 
 def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
+    # with a persistent cache everything may be a hit: fetch a few answers now
+    fresh = ["https://data.iana.org/rdap/dns.json", "https://rdap.arin.net/registry/ip/8.8.8.8",
+             "https://dns.google/resolve?name=example.com&type=A"]
+    live.purge_url(*fresh)
+    for url in fresh:
+        get(live, url)
     for url, source, status in CACHED:
         get(live, url)
-    rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry")
+    rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry WHERE fetched_at >= ?",
+                    live.started - 1)  # this run's answers (the cache also holds older runs' and imports)
     assert rows
     by_source = {s.name: s for s in live.config.sources}
     for source, request, lifetime in rows:
@@ -133,6 +147,7 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
 
 
 def test_sec_short_max_age_is_floored(live, needs_user_agent):
+    live.purge_url(NEEDS_UA[0][0])
     get(live, NEEDS_UA[0][0])
     (lifetime,), = live.sql("SELECT expires_at - fetched_at FROM cache_entry WHERE request LIKE ?",
                             "%company_tickers.json")
@@ -152,7 +167,8 @@ def test_stats(live):
     names = {i["name"] for i in st["interfaces"]}
     expected = {i.name for i in live.config.interfaces} or {"default"}
     assert names == expected, (names, expected)
-    assert all(i["requests"] > 0 for i in st["interfaces"]), st["interfaces"]  # every interface carries traffic
+    # every interface carrying traffic: test_requests_to_one_host_spread_over_every_interface
+    # (here everything may come from the persistent cache)
 
 
 # -- a real tool through the proxy --------------------------------------------------

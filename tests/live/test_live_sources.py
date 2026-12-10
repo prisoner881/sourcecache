@@ -70,6 +70,7 @@ def test_large_download(live, url, source):
 
 @pytest.mark.parametrize("url,source", FRAGILE, ids=[s for _, s in FRAGILE])
 def test_fragile_source_is_cached_or_its_refusal_is_not(live, url, source):
+    live.purge_url(url)  # this test is about what the source answers now
     try:
         r1 = get(live, url, tries=1)
     except httpx.TimeoutException:
@@ -106,14 +107,14 @@ def lifetime_of(live, source, like):
 
 def test_unknown_entra_tenant_is_a_negative_answer(live):
     url = "https://login.microsoftonline.com/no-such-tenant-zz9x.com/.well-known/openid-configuration"
-    miss_then_hit(live, url, "entra", 400)
+    miss_then_hit(live, url, "entra", 400, fresh=True)
     negative, lifetime = lifetime_of(live, "entra", "%no-such-tenant%")
     assert negative == 1 and lifetime <= 3600 + 1
 
 
 def test_unregistered_domain_rdap_404_is_a_negative_answer(live):
     url = "https://rdap.verisign.com/com/v1/domain/no-such-domain-zz9x.com"
-    miss_then_hit(live, url, "rdap_domain", 404)
+    miss_then_hit(live, url, "rdap_domain", 404, fresh=True)
     negative, lifetime = lifetime_of(live, "rdap_domain", "%no-such-domain-zz9x%")
     assert negative == 1 and lifetime <= 3600 + 1
 
@@ -124,6 +125,9 @@ def test_cloudflare_doh_json(live):
 
 
 def test_doh_post_is_cached_and_carries_each_callers_id(live):
+    from sourcecache import keys
+    q0 = dns.message.make_query("example.net", "A")
+    live.purge_key(keys.doh_post_key(keys.normalize("https", "dns.google", None, "/dns-query", ""), q0.to_wire()))
     ids = []
     states = []
     for qid in (1111, 2222):
@@ -150,7 +154,13 @@ def whois(port, query, timeout=60):
     return b"".join(chunks).decode("utf-8", "replace")
 
 
+def _forget_whois(live, query):
+    from sourcecache import keys
+    live.purge_key(keys.whois_key("whois.verisign-grs.com", query))
+
+
 def test_whois_listener_caches(live):
+    _forget_whois(live, "example.com")
     before = live.stats()["sources"].get("whois", {"hits": 0, "misses": 0})
     t0 = time.monotonic()
     first = whois(live.whois_port, "example.com")
@@ -164,6 +174,7 @@ def test_whois_listener_caches(live):
 
 
 def test_whois_no_match_is_a_negative_answer(live):
+    _forget_whois(live, "no-such-domain-zz9x.com")
     first = whois(live.whois_port, "no-such-domain-zz9x.com")
     assert "no match" in first.lower(), first[:300]
     assert whois(live.whois_port, "no-such-domain-zz9x.com") == first

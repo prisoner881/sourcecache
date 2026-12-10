@@ -1,7 +1,13 @@
 """A sourcecache running against the real sources, for ``pytest --live``.
 
-One instance (own CA, own database) serves every live test. It sends through
-the ``outbound.interfaces`` of ./sourcecache.yaml, or the default route.
+One instance (own CA) serves every live test. It sends through the
+``outbound.interfaces`` of ./sourcecache.yaml, or the default route.
+
+The cache persists between runs: the instance uses the database of
+./sourcecache.yaml (default ./sourcecache.sqlite), so answers fetched in one run are
+hits in the next and expire on their own TTLs. A test that needs a fresh fetch
+clears only its own entries (Live.purge_url / purge_key). SOURCECACHE_TEST_FRESH=1
+gives the whole run an empty database of its own instead.
 The User-Agent for SEC and Wikidata comes from $SOURCECACHE_TEST_USER_AGENT or
 the ``user_agent`` of the ``sec`` source in ./sourcecache.yaml; without one the
 tests that need it are skipped.
@@ -11,6 +17,7 @@ import asyncio
 import os
 import ssl
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -28,6 +35,13 @@ REPO = Path(__file__).resolve().parents[2]
 def local_config() -> dict:
     local = REPO / "sourcecache.yaml"
     return (yaml.safe_load(local.read_text()) or {}) if local.exists() else {}
+
+
+def cache_database(tmp: Path) -> str:
+    if os.environ.get("SOURCECACHE_TEST_FRESH") == "1":
+        return str(tmp / "cache.sqlite")
+    path = Path(str((local_config().get("database") or {}).get("path") or "sourcecache.sqlite"))
+    return str(path if path.is_absolute() else REPO / path)
 
 
 def configured_interfaces() -> list:
@@ -57,7 +71,7 @@ class Live:
         self.config = config.parse({
             "listen": {"proxy": f"127.0.0.1:{self.proxy_port}", "admin": f"127.0.0.1:{self.admin_port}"},
             "ca": {"cert": "ca.pem", "key": "ca.key"},
-            "database": {"path": "cache.sqlite"},
+            "database": {"path": cache_database(tmp)},
             # with configured interfaces, check at start that each has its own public IP
             "outbound": {"interfaces": configured_interfaces()} if configured_interfaces()
                         else {"public_ip_check": {"url": None}},
@@ -68,6 +82,7 @@ class Live:
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.app = App(self.config, check_public_ips=bool(self.config.interfaces))
+        self.started = time.time()
 
     def call(self, coro, timeout=60):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
@@ -92,6 +107,18 @@ class Live:
         def q():
             return self.app.store._conn().execute(query, args).fetchall()
         return self.call(self.app.store._run(q))
+
+    def purge_key(self, key: bytes) -> None:
+        self.call(self.app.store.purge(key=key))
+
+    def purge_url(self, *urls: str) -> None:
+        """Forget cached answers for these GET URLs: the next request goes upstream."""
+        from urllib.parse import urlsplit
+
+        from sourcecache import keys
+        for url in urls:
+            p = urlsplit(url)
+            self.purge_key(keys.http_key(keys.normalize(p.scheme, p.hostname, p.port, p.path or "/", p.query)))
 
     def stats(self) -> dict:
         return httpx.get(f"http://127.0.0.1:{self.admin_port}/stats", timeout=10).json()
