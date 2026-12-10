@@ -30,6 +30,8 @@ CACHED = [
 ]
 NEEDS_UA = [
     ("https://www.sec.gov/files/company_tickers.json", "sec", 200),
+    ("https://data.sec.gov/submissions/CIK0000320193.json", "sec", 200),
+    ("https://www.sec.gov/Archives/edgar/data/320193/index.json", "sec_archives", 200),
     ("https://query.wikidata.org/sparql?query=SELECT%20%3Fx%20WHERE%20%7B%20%3Fx%20%3Fy%20wd%3AQ312%20%7D"
      "%20LIMIT%201&format=json", "wikidata", 200),
 ]
@@ -81,7 +83,7 @@ def test_cached(live, url, source, status):
     miss_then_hit(live, url, source, status)
 
 
-@pytest.mark.parametrize("url,source,status", NEEDS_UA, ids=[c[1] for c in NEEDS_UA])
+@pytest.mark.parametrize("url,source,status", NEEDS_UA, ids=[c[0].split("/")[2] + ":" + c[1] for c in NEEDS_UA])
 def test_cached_with_generic_client_user_agent(live, needs_user_agent, url, source, status):
     """The client sends httpx's default User-Agent; sourcecache replaces it, so SEC/Wikidata answer."""
     assert live.client.headers["user-agent"].startswith("python-httpx/")
@@ -117,7 +119,8 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
 
 def test_sec_short_max_age_is_floored(live, needs_user_agent):
     get(live, NEEDS_UA[0][0])
-    (lifetime,), = live.sql("SELECT expires_at - fetched_at FROM cache_entry WHERE source = 'sec'")
+    (lifetime,), = live.sql("SELECT expires_at - fetched_at FROM cache_entry WHERE request LIKE ?",
+                            "%company_tickers.json")
     assert lifetime >= DAY - 1  # SEC sends max-age of a few seconds
 
 
