@@ -1,0 +1,93 @@
+import asyncio
+import json
+import sqlite3
+import time
+import zlib
+
+from sourcecache import config, keys
+from sourcecache.importer import import_domainfinder
+from sourcecache.store import Entry, SQLiteStore
+
+NOW = 1_800_000_000.0
+HOUR, DAY = 3600, 86400
+RDAP = '{"objectClassName": "domain", "ldhName": "EXAMPLE.COM"}'
+HTML404 = '<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><head><title>404 Not Found</title>'
+
+
+def df_cache(path, rows):
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, t REAL, v BLOB)")
+    for k, t, v in rows:
+        db.execute("INSERT INTO kv VALUES (?,?,?)", (k, t, zlib.compress(json.dumps(v).encode(), 6)))
+    db.commit()
+    db.close()
+
+
+def resp(status, text, ctype="application/json", **extra):
+    return {"status": status, "url": "", "text": text, "headers": {"content-type": ctype, **extra}}
+
+
+def run(tmp_path, rows, before=None):
+    df_cache(tmp_path / "df.sqlite", rows)
+    c = config.parse({"database": {"path": "cache.sqlite"}}, base_dir=tmp_path)
+
+    async def t():
+        st = await SQLiteStore(c.database).open()
+        try:
+            for e in before or []:
+                await st.put(e)
+            out = await import_domainfinder(tmp_path / "df.sqlite", c, st, now=NOW)
+            rows_ = await st._run(lambda: st._conn().execute(
+                "SELECT source, request, status, negative, fetched_at, expires_at, body FROM cache_entry").fetchall())
+            return out, {r[1]: r for r in rows_}
+        finally:
+            await st.close()
+    return asyncio.run(t())
+
+
+def test_import_applies_sourcecache_rules(tmp_path):
+    rows = [
+        ("GET https://rdap.arin.net/registry/ip/8.8.8.8", NOW - 2 * DAY, resp(200, RDAP)),          # rdap_ip 7d: kept
+        ("GET https://rdap.verisign.com/com/v1/domain/old.com", NOW - 2 * DAY, resp(200, RDAP)),    # rdap_domain 1d: expired
+        ("GET https://rdap.verisign.com/com/v1/domain/new.com", NOW - HOUR, resp(200, RDAP)),
+        ("GET https://rdap.org/domain/x.com", NOW - HOUR,
+         {"status": 302, "url": "", "text": "", "headers": {"location": "https://rdap.verisign.com/com/v1/domain/x.com"}}),
+        ("GET https://crt.sh/?q=a.com&output=json", NOW - HOUR, resp(404, HTML404, "text/html")),  # HTML 404: refused
+        ("GET https://crt.sh/?output=json&q=b.com", NOW - HOUR, resp(200, "[]")),
+        ("GET https://api.viewdns.info/reversens/?ns=x&apikey=SECRET", NOW - HOUR, resp(200, "{}")),  # not a source
+        ("GET https://api.gleif.org/api/v1/lei-records?api_key=SECRET", NOW - HOUR, resp(200, "{}")),
+        ("GET https://api.gleif.org/api/v1/x", NOW - HOUR, resp(429, "slow down")),
+        ("GET https://rdap.verisign.com/com/v1/domain/gone.com", NOW - 10 * 60, resp(404, "", "application/rdap+json")),
+        ("GET https://www.example.com/", NOW - HOUR, resp(200, "<html>")),
+        ("dns example.com A", NOW - HOUR, ["1.2.3.4"]),
+    ]
+    (imported, skipped), stored = run(tmp_path, rows)
+    assert imported == {"rdap_ip": 1, "rdap_domain": 3, "crtsh": 1}
+    assert skipped["expired under sourcecache's TTLs"] == 1
+    assert skipped["credentials in the URL"] == 1
+    assert skipped["host or path not cached"] == 2
+    assert any(k.startswith("not cacheable: status 404 with an HTML") for k in skipped)
+    assert any(k.startswith("not cacheable: status 429") for k in skipped)
+
+    ip = stored["GET https://rdap.arin.net/registry/ip/8.8.8.8"]
+    assert ip[4] == NOW - 2 * DAY and ip[5] == NOW - 2 * DAY + 7 * DAY and ip[6] == RDAP.encode()
+    assert stored["GET https://rdap.org/domain/x.com"][2] == 302
+    gone = stored["GET https://rdap.verisign.com/com/v1/domain/gone.com"]
+    assert gone[3] == 1 and gone[5] == NOW - 10 * 60 + HOUR
+    assert "GET https://crt.sh/?output=json&q=b.com" in stored  # key normalised: query order
+
+
+def test_import_keeps_newer_answers_and_charset(tmp_path):
+    norm = keys.normalize("https", "rdap.verisign.com", None, "/com/v1/domain/held.com", "")
+    newer = Entry(key=keys.http_key(norm), source="rdap_domain", host="rdap.verisign.com", request=f"GET {norm}",
+                  status=200, headers=[], body=b'{"objectClassName": "domain", "fresh": true}',
+                  fetched_at=NOW - 60, expires_at=NOW + DAY)
+    rows = [
+        ("GET https://rdap.verisign.com/com/v1/domain/held.com", NOW - HOUR, resp(200, RDAP)),
+        ("GET https://data.iana.org/rdap/x.json", NOW - HOUR, resp(200, '{"services": "café"}',
+                                                                      "application/json; charset=iso-8859-1")),
+    ]
+    (imported, skipped), stored = run(tmp_path, rows, before=[newer])
+    assert skipped["cache already holds a newer answer"] == 1
+    assert b"fresh" in stored[f"GET {norm}"][6]
+    assert stored["GET https://data.iana.org/rdap/x.json"][6] == '{"services": "café"}'.encode("iso-8859-1")

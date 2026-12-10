@@ -6,6 +6,7 @@ when they do: the refusal is never cached. It is then skipped with the
 upstream's status, so the summary shows which sources were unavailable.
 """
 
+import os
 import socket
 import time
 
@@ -28,6 +29,16 @@ STABLE = [
     ("https://projects.propublica.org/nonprofits/api/v2/search.json?q=red%20cross", "propublica"),
     ("https://data.brreg.no/enhetsregisteret/api/enheter/923609016", "brreg"),
     ("https://api.brokercheck.finra.org/search/firm?query=goldman&nrows=1&start=0&wt=json", "brokercheck"),
+    # structurefinder's CMS "All Owners" (hospital) dataset, one small page
+    ("https://data.cms.gov/data-api/v1/dataset/029c119f-f79c-49be-9100-344d31d10344/data?size=5", "cms"),
+    # structurefinder's FCC ULS ownership file (about 7 MB)
+    ("https://data.fcc.gov/download/pub/uls/complete/owner.zip", "fcc_uls"),
+]
+
+# Big downloads structurefinder makes; opt-in with SOURCECACHE_TEST_LARGE=1.
+LARGE = [
+    ("https://apps.irs.gov/pub/epostcard/990/xml/2025/index_2025.csv", "irs990"),                # ~93 MB
+    ("https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/stable/ferc1_xbrl.sqlite.zip", "pudl"),  # ~250 MB
 ]
 
 # Scraped or volunteer-run: may refuse automated clients or be down.
@@ -39,12 +50,22 @@ FRAGILE = [
     ("https://grep.app/api/search?q=example.com&page=1", "grepapp"),
     ("https://dnshistory.org/subdomains/1/example.com", "dnshistory"),
     ("http://www.sitedossier.com/parentdomain/example.com/1", "sitedossier"),
+    # one call of HackerTarget's small free daily quota per run; quota replies are not cached
+    ("https://api.hackertarget.com/hostsearch/?q=example.com", "hackertarget"),
 ]
 
 
 @pytest.mark.parametrize("url,source", STABLE, ids=[s for _, s in STABLE])
 def test_stable_source(live, url, source):
     miss_then_hit(live, url, source, 200)
+
+
+@pytest.mark.skipif(os.environ.get("SOURCECACHE_TEST_LARGE") != "1",
+                    reason="large download: set SOURCECACHE_TEST_LARGE=1")
+@pytest.mark.parametrize("url,source", LARGE, ids=[s for _, s in LARGE])
+def test_large_download(live, url, source):
+    r = miss_then_hit(live, url, source, 200)
+    assert len(r.content) > 1_000_000
 
 
 @pytest.mark.parametrize("url,source", FRAGILE, ids=[s for _, s in FRAGILE])
@@ -55,6 +76,9 @@ def test_fragile_source_is_cached_or_its_refusal_is_not(live, url, source):
         pytest.skip(f"{source}: upstream timed out")
     if r1.status_code == 200 and state(r1) in ("MISS", "HIT"):
         r2 = get(live, url, tries=1)
+        refused = live.stats()["sources"][source]["not_stored"]
+        if state(r2) != "HIT" and any(k.startswith("error text in body") for k in refused):
+            pytest.skip(f"{source}: upstream answered 200 with an error message ({refused}); not cached")
         assert r2.headers.get("x-source-cache") == f"HIT; source={source}", r2.headers.get("x-source-cache")
         return
     before = live.stats()["sources"].get(source, {})

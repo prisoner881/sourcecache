@@ -44,7 +44,7 @@ def test_user_sources_merge_by_name_and_new_ones_match_first():
     assert names[0] == "mine" and "gleif" not in names
     assert c.source_for("crt.sh", "/special/x").name == "mine"
     crt = c.source_for("crt.sh", "/")
-    assert crt.name == "crtsh" and crt.ttl == 3600 and crt.validate == "json_array"
+    assert crt.name == "crtsh" and crt.ttl == 3600 and crt.validate == "crtsh"
 
 
 def test_source_matching():
@@ -118,6 +118,18 @@ def test_html_404_from_a_json_source_is_not_a_negative_answer():
     assert validate.check(rdap, 404, {}, b"").store  # an empty 404 is still "not found"
     anyv = next(s for s in c.sources if s.validate == "any")
     assert validate.check(anyv, 404, {"content-type": "text/html"}, html).store
+
+
+def test_crtsh_validation_accepts_certificates_and_refuses_html():
+    crtsh = next(s for s in config.parse({}).sources if s.name == "crtsh")
+    ok = lambda ctype, body, status=200: validate.check(crtsh, status, {"content-type": ctype}, body).store
+    assert ok("application/json", b'[{"id": 1}]')
+    assert ok("application/json", b"[]")
+    assert not ok("application/json", b'{"error": "x"}')
+    assert ok("application/pkix-cert", b"-----BEGIN CERTIFICATE-----\nMIIF\n-----END CERTIFICATE-----\n")
+    assert not ok("text/html", b"<html><body>Sorry, something went wrong</body></html>")
+    assert not ok("", b"<!DOCTYPE html><html>")
+    assert not ok("application/pkix-cert", b"")
 
 
 def test_min_ttl_floors_stated_ttls_only():

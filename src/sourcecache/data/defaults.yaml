@@ -71,7 +71,7 @@ sources:
   - name: crtsh                       # domainfinder, dnschecker, mailchecker, hypermass
     hosts: [crt.sh]
     ttl: 3d
-    validate: json_array              # crt.sh sometimes answers 200 with an HTML error page
+    validate: crtsh                   # JSON arrays and PEM certificates; crt.sh sometimes answers 200 with an HTML error page
     limits: {concurrency: 2, interval: 1s}
 
   - name: certspotter                 # dnschecker, hypermass (key optional; keyed requests are not cached)

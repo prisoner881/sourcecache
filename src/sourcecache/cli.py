@@ -147,6 +147,23 @@ def _mb(n: int) -> str:
     return f"{n / 2**20:.1f}MiB"
 
 
+def cmd_import_domainfinder(args) -> int:
+    from .importer import import_domainfinder
+
+    async def run(st):
+        return await import_domainfinder(args.path, _config(args.config), st, dry_run=args.dry_run)
+
+    imported, skipped = _with_store(args, run)
+    verb = "would import" if args.dry_run else "imported"
+    print(f"{verb} {sum(imported.values())} answers")
+    for name, n in imported.most_common():
+        print(f"  {name:18} {n:8}")
+    print(f"skipped {sum(skipped.values())}")
+    for why, n in skipped.most_common():
+        print(f"  {why:42} {n:8}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="sourcecache", description=__doc__)
     p.add_argument("--version", action="version", version=f"sourcecache {__version__}")
@@ -173,6 +190,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host")
     s.add_argument("--all", action="store_true")
     s.set_defaults(fn=cmd_purge)
+    s = sub.add_parser("import-domainfinder", help="seed the cache from domainfinder's cache file")
+    s.add_argument("path", help="domainfinder's cache, e.g. ~/domainfinder/domainfinder-cache.sqlite")
+    s.add_argument("--dry-run", action="store_true", help="count what would be imported; write nothing")
+    s.set_defaults(fn=cmd_import_domainfinder)
+
     s = sub.add_parser("stats", help="what the cache holds")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_stats)

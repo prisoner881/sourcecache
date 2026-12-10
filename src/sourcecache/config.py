@@ -87,7 +87,7 @@ class Source:
     paths: list[str] = field(default_factory=list)  # glob patterns on the path; empty = every path
     ttl: float = 86400.0
     negative_ttl: float = 3600.0  # for 404 / 410 / NXDOMAIN / "no match"
-    validate: str = "any"  # any | json | json_array | rdap | doh
+    validate: str = "any"  # any | json | json_array | rdap | doh | crtsh
     cache_status: tuple[int, ...] = (200, 301, 302, 303, 307, 308, 404, 410)
     negative_status: tuple[int, ...] = (404, 410)  # answers kept for negative_ttl only
     limits: Limits = field(default_factory=Limits)
@@ -205,7 +205,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
     name = str(raw["name"])
     hosts = [str(h).lower() for h in raw["hosts"]]
     validate = str(raw.get("validate", "any"))
-    if validate not in ("any", "json", "json_array", "rdap", "doh"):
+    if validate not in ("any", "json", "json_array", "rdap", "doh", "crtsh"):
         raise ConfigError(f"source {name}: unknown validate {validate!r}")
     ttl = min(duration(raw.get("ttl", "1d"), f"source {name}: ttl"), max_ttl)
     neg = min(duration(raw.get("negative_ttl", "1h"), f"source {name}: negative_ttl"), ttl)

@@ -89,6 +89,7 @@ class Store(Protocol):
                     key: bytes | None = None, everything: bool = False) -> int: ...
     async def stats(self) -> dict[str, SourceStats]: ...
     async def flush_hits(self) -> None: ...
+    async def fetched_at(self, key: bytes) -> float | None: ...
     async def close(self) -> None: ...
 
 
@@ -238,6 +239,13 @@ class SQLiteStore:
             db.execute("COMMIT")
 
         await self._run(w)
+
+    async def fetched_at(self, key: bytes) -> float | None:
+        """When the stored answer for ``key`` was fetched (expired or not), without counting a hit."""
+        def q() -> float | None:
+            row = self._conn().execute("SELECT fetched_at FROM cache_entry WHERE key = ?", (key,)).fetchone()
+            return row[0] if row else None
+        return await self._run(q)
 
     async def close(self) -> None:
         try:

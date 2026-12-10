@@ -2,6 +2,13 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.2.0 — 2026-12-09
+
+- **`sourcecache import-domainfinder PATH [--dry-run]`** seeds the cache from domainfinder's own cache file. Each HTTP answer goes through the checks a live fetch would: source validation, no credentials in the URL, the source's TTL counted from when domainfinder fetched it, and the TTL floor. Expired answers and answers older than what the cache holds are skipped. On the owner's PC this imports about 24,000 answers (mostly RDAP) from 616,000 entries. WHOIS answers are not imported: one of domainfinder's WHOIS paths keeps only the first read of a reply, so a stored reply may be truncated.
+- **Fix:** crt.sh certificate downloads (`?d=<id>`, a PEM file) were never cached, because the source required every answer to be a JSON array. A new `crtsh` validator accepts certificates, requires a JSON array only for JSON answers, and refuses HTML error pages.
+- The README no longer says `bind_device` needs `CAP_NET_RAW` (not since Linux 5.7). It explains how DHCP interfaces work without policy routing, with an example netplan file for VLAN subinterfaces (`docs/netplan-vlans.example.yaml`).
+- Live tests: CMS, FCC ULS, SEC full-text search, HackerTarget, crt.sh certificate downloads; IRS 990 index and PUDL with `SOURCECACHE_TEST_LARGE=1`; domainfinder through the proxy compared with a direct run with `SOURCECACHE_TEST_DOMAINFINDER=1`.
+
 ## 0.1.1 — 2026-12-09
 
 - **Fix:** a 404/410 with an HTML body from a source that validates JSON or RDAP is no longer cached as a "not found" answer. Live testing caught crt.sh intermittently answering a valid query with Apache's HTML 404 page; sourcecache stored it for the negative TTL (1h), so every tool would have been told "not found" for that query until it expired.

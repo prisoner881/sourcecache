@@ -101,7 +101,7 @@ ip route add default via 10.20.2.1 dev vlan202 table 202
 ip rule add from 10.20.2.10 table 202
 ```
 
-`bind_device: true` also pins the socket to the device (`SO_BINDTODEVICE`; needs `CAP_NET_RAW`).
+`bind_device: true` also pins the socket to the device (`SO_BINDTODEVICE`). Since Linux 5.7 this needs no privileges. With it, each request leaves through its interface's own routes, so interfaces that get their addresses and default routes from DHCP need no `ip rule` policy routing: give each interface's default route its own metric. See [netplan-vlans.example.yaml](netplan-vlans.example.yaml) for VLAN subinterfaces set up that way.
 
 At start-up, `serve` asks `public_ip_check.url` which public address each interface appears as. It refuses to start (`enforce: true`) if one differs from its `public_ip` or two share one, for example a firewall that maps every VLAN to the same address. `sourcecache check-interfaces` runs the same check alone.
 
@@ -124,7 +124,7 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `hosts` | Host patterns (`*` wildcards). CONNECTs to these hosts are decrypted. |
 | `paths` | Path patterns; empty means every path. A request belongs to the first source whose hosts and paths match. |
 | `ttl`, `negative_ttl` | Upper bounds for answers and "not found" answers. |
-| `validate` | `any`, `json`, `json_array`, `rdap`, `doh`. |
+| `validate` | `any`, `json`, `json_array`, `rdap`, `doh`, `crtsh` (JSON arrays and certificate downloads; HTML error pages refused). |
 | `reject_body` | Regular expressions; a 2xx body matching one is not stored. |
 | `negative_status` | Statuses treated as "not found" (default 404, 410). |
 | `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `host_limits` overrides for single hosts. |
@@ -132,6 +132,10 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
 | `user_agent` | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
 | `min_ttl` | Floor on TTLs the source states (overrides `cache.min_ttl`, default `1d`); `0s` lets the source's headers or DNS TTLs shorten lifetimes freely. |
+
+## Seeding from domainfinder's cache
+
+`sourcecache import-domainfinder ~/domainfinder/domainfinder-cache.sqlite` copies domainfinder's cached HTTP answers into sourcecache's cache, so the first runs of every tool start warm. It applies the same rules as a live fetch and keeps each answer's original fetch time, so nothing lives longer than it would have. `--dry-run` shows what would be imported. Run it again at any time: answers older than what the cache holds are skipped.
 
 ## Admin endpoint
 

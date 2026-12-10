@@ -1,0 +1,68 @@
+# VLAN subinterfaces 193-197 on ens33 for sourcecache outbound load balancing.
+# DHCP; each VLAN's default route gets its own high metric so ens33 (metric 100)
+# stays the host's primary route, and the VLANs' DHCP DNS servers are ignored.
+# sourcecache sends out of each VLAN with bind_device: true.
+network:
+  version: 2
+  renderer: NetworkManager
+  vlans:
+    vlan193:
+      id: 193
+      link: ens33
+      dhcp4: true
+      dhcp6: false
+      link-local: []
+      dhcp4-overrides:
+        route-metric: 1193
+      networkmanager:
+        passthrough:
+          ipv4.ignore-auto-dns: "true"
+          ipv6.method: "disabled"
+    vlan194:
+      id: 194
+      link: ens33
+      dhcp4: true
+      dhcp6: false
+      link-local: []
+      dhcp4-overrides:
+        route-metric: 1194
+      networkmanager:
+        passthrough:
+          ipv4.ignore-auto-dns: "true"
+          ipv6.method: "disabled"
+    vlan195:
+      id: 195
+      link: ens33
+      dhcp4: true
+      dhcp6: false
+      link-local: []
+      dhcp4-overrides:
+        route-metric: 1195
+      networkmanager:
+        passthrough:
+          ipv4.ignore-auto-dns: "true"
+          ipv6.method: "disabled"
+    vlan196:
+      id: 196
+      link: ens33
+      dhcp4: true
+      dhcp6: false
+      link-local: []
+      dhcp4-overrides:
+        route-metric: 1196
+      networkmanager:
+        passthrough:
+          ipv4.ignore-auto-dns: "true"
+          ipv6.method: "disabled"
+    vlan197:
+      id: 197
+      link: ens33
+      dhcp4: true
+      dhcp6: false
+      link-local: []
+      dhcp4-overrides:
+        route-metric: 1197
+      networkmanager:
+        passthrough:
+          ipv4.ignore-auto-dns: "true"
+          ipv6.method: "disabled"

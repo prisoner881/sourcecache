@@ -171,7 +171,7 @@ def test_error_pages_and_credentials_are_not_cached(tmp_path, upstream):
             rows = await sql(app, "SELECT request, headers FROM cache_entry", False)
             assert not any("s3cret" in r[0] + r[1] for r in rows)
             stats = await app.service.stats()
-            assert stats["sources"]["crtsh"]["not_stored"] == {"not a JSON array": 2}
+            assert stats["sources"]["crtsh"]["not_stored"] == {"HTML error page": 2}
 
     run(t())
 

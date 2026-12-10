@@ -73,7 +73,7 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> 
         # A JSON or RDAP API answers "not found" in its own format. An HTML page
         # (crt.sh sometimes sends Apache's 404 page for a valid query) is a
         # transient server error: caching it would hide real data for negative_ttl.
-        if source.validate in ("json", "json_array", "rdap") and _looks_like_html(headers, body):
+        if source.validate in ("json", "json_array", "rdap", "crtsh") and _looks_like_html(headers, body):
             return Verdict(False, reason=f"status {status} with an HTML error page")
         return Verdict(True, negative=True)
 
@@ -91,6 +91,16 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> 
         why = _json_shape(body, "array")
     elif kind == "rdap":
         why = _rdap(body)
+    elif kind == "crtsh":
+        # Searches (output=json) answer a JSON array; ?d=<id> answers a PEM certificate.
+        # Errors come as HTML pages, sometimes with status 200.
+        ctype = headers.get("content-type", "").split(";")[0].strip().lower()
+        if _looks_like_html(headers, body):
+            why = "HTML error page"
+        elif "json" in ctype or body.lstrip()[:1] in (b"[", b"{"):
+            why = _json_shape(body, "array")
+        else:
+            why = "" if body.strip() else "empty body"
     elif kind == "doh":
         ctype = headers.get("content-type", "").split(";")[0].strip().lower()
         info = ttlmod.from_dns_wire(body) if ctype == "application/dns-message" else ttlmod.from_dns_json(body)
