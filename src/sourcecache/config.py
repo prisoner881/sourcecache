@@ -95,6 +95,8 @@ class Source:
     reject_body: list[re.Pattern] = field(default_factory=list)  # 2xx bodies that are really errors
     cache_post: bool = False  # cache POSTs keyed on their body (read-only APIs such as DoH)
     honor_no_store: bool = False
+    min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
+    user_agent: str | None = None  # sent upstream in place of a missing or generic client User-Agent
 
     def limits_for(self, host: str) -> Limits:
         return self.host_limits.get(host, self.limits)
@@ -141,6 +143,7 @@ class Config:
     prune_interval: float = 600.0
     max_body: int = 512 * 2**20
     honor_upstream_ttl: bool = True
+    min_ttl: float = 86400.0  # an upstream-stated TTL never lowers a lifetime below this
 
     interfaces: list[Interface] = field(default_factory=list)
     public_ip_check_url: str | None = "https://checkip.amazonaws.com/"
@@ -206,6 +209,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         raise ConfigError(f"source {name}: unknown validate {validate!r}")
     ttl = min(duration(raw.get("ttl", "1d"), f"source {name}: ttl"), max_ttl)
     neg = min(duration(raw.get("negative_ttl", "1h"), f"source {name}: negative_ttl"), ttl)
+    min_ttl = None if raw.get("min_ttl") is None else duration(raw["min_ttl"], f"source {name}: min_ttl")
     negative = tuple(int(s) for s in raw.get("negative_status", Source.negative_status))
     status = tuple(sorted(set(int(s) for s in raw.get("cache_status", Source.cache_status)) | set(negative)))
     limits = Limits.parse(raw.get("limits"), default_limits)
@@ -230,6 +234,8 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         reject_body=reject,
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
+        min_ttl=min_ttl,
+        user_agent=(str(raw["user_agent"]).strip() or None) if raw.get("user_agent") else None,
     )
 
 
@@ -288,6 +294,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.prune_interval = duration(cache.get("prune_interval", "10m"), "cache.prune_interval")
     c.max_body = size(cache.get("max_body", "512MiB"), "cache.max_body")
     c.honor_upstream_ttl = bool(cache.get("honor_upstream_ttl", True))
+    c.min_ttl = duration(cache.get("min_ttl", "1d"), "cache.min_ttl")
 
     out = merged.get("outbound", {}) or {}
     c.interfaces = []

@@ -1,6 +1,6 @@
 # sourcecache — Handoff
 
-As of 9 Dec 2026, version 0.0.1.
+As of 9 Dec 2026, version 0.1.0.
 
 ## Purpose and status
 
@@ -42,7 +42,7 @@ sourcecache is one process. The listeners feed a cache service, which calls an o
 **Changes from the 1 Dec design, and why:**
 
 - **One process instead of a separate edge and core.** The Python tools point `HTTPS_PROXY` at sourcecache directly, and hypermass reaches the TLS listener through `hostAliases`. A per-pod sidecar is no longer needed for HTTPS, because SNI names the host, so one TLS listener serves every hostname. The trade-off is in [Open questions](#open-questions).
-- **The upstream's own TTL counts.** A shorter `Cache-Control: max-age` or `Expires`, or a DNS record TTL, lowers the lifetime. `no-store`/`no-cache` are ignored by default and can be honoured per source.
+- **The upstream's own TTL counts.** A shorter `Cache-Control: max-age` or `Expires`, or a DNS record TTL, lowers the lifetime. Since 0.1.0 it cannot lower it below `cache.min_ttl` (default 1d, overridable per source), because CDNs such as SEC's send `max-age=13`. `no-store`/`no-cache` are ignored by default and can be honoured per source.
 - **DNS over HTTPS is cached** (POST and GET, wire and JSON formats), respecting record TTLs. The earlier design excluded DNS. Only the DoH fallback the tools use is covered; their direct DNS queries to nameservers still go straight to the network.
 
 ## Known limitations

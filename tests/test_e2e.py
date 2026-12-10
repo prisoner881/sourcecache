@@ -133,7 +133,7 @@ def test_every_interface_rate_limited_returns_429(tmp_path, upstream):
 
 def test_answers_expire_and_are_pruned(tmp_path, upstream):
     async def t():
-        async with running(tmp_path, upstream) as (app, c, *_):
+        async with running(tmp_path, upstream, extra={"cache": {"min_ttl": "0s"}}) as (app, c, *_):
             url = "https://crt.sh/?q=short&output=json&maxage=1"
             await c.get(url)
             assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
@@ -212,9 +212,23 @@ def test_gzip_answers_are_stored_decoded(tmp_path, upstream):
     run(t())
 
 
+def test_min_ttl_floors_a_short_upstream_max_age(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):  # default cache.min_ttl: 1d
+            url = "https://crt.sh/?q=floor&output=json&maxage=1"
+            await c.get(url)
+            await asyncio.sleep(1.2)
+            assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
+            assert upstream.count("floor") == 1
+            rows = await sql(app, "SELECT expires_at - fetched_at FROM cache_entry")
+            assert abs(rows[0][0] - 86400) < 1  # max-age=1 floored to 1d, below crtsh's 3d
+
+    run(t())
+
+
 def test_doh_post_is_cached_and_answers_carry_the_callers_id(tmp_path, upstream):
     async def t():
-        async with running(tmp_path, upstream) as (app, c, *_):
+        async with running(tmp_path, upstream, extra={"cache": {"min_ttl": "0s"}}) as (app, c, *_):
             ids = []
             for qid in (1111, 2222):
                 q = dns.message.make_query("example.com", "A")

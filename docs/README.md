@@ -107,7 +107,7 @@ At start-up, `serve` asks `public_ip_check.url` which public address each interf
 
 ## Cache behaviour
 
-- **Lifetime.** An answer is stored for the shortest of: the source's `ttl` (`negative_ttl` for "not found"), the TTL the answer states (`Cache-Control: max-age`/`s-maxage`, `Expires`, or DNS record TTLs), and `cache.max_ttl` (at most 30 days). It is **never** served after that, even when the source is down, and the pruner deletes it within `cache.prune_interval`.
+- **Lifetime.** An answer is stored for the shortest of: the source's `ttl` (`negative_ttl` for "not found"), the TTL the answer states (`Cache-Control: max-age`/`s-maxage`, `Expires`, or DNS record TTLs), and `cache.max_ttl` (at most 30 days). A stated TTL counts as at least `cache.min_ttl` (default `1d`; a source's `min_ttl` overrides it), so a CDN's `max-age=13` cannot shrink a 1-day source to seconds. The floor never lengthens a lifetime past the source's own `ttl`/`negative_ttl`. It is **never** served after that, even when the source is down, and the pruner deletes it within `cache.prune_interval`.
 - **What is stored.** GET answers with status 200, redirects and "not found" answers (404/410, and Entra's 400 for unknown tenants), after a per-source check. crt.sh must return a JSON array, RDAP a valid record, DoH a NOERROR or NXDOMAIN answer, and HackerTarget's quota messages are refused. 429s, 5xx errors, timeouts and rate-limit replies are never stored.
 - **Not cached.** Requests with credentials (Authorization, Cookie or API-key headers; `key`, `apikey`, `token` and similar query parameters), Range requests, methods other than GET, and paths no source covers on a cached host. They are still sent through the balanced interfaces. DoH POSTs are the one cached POST: keyed on the query, with the message ID ignored.
 - **Keys.** The normalised URL: lower-case host, default port dropped, query parameters sorted, headers ignored. `?q=x&output=json` and `?output=json&q=x` are the same request.
@@ -130,6 +130,8 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `host_limits` overrides for single hosts. |
 | `cache_post` | Cache POSTs keyed on their body (read-only APIs only). |
 | `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
+| `user_agent` | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
+| `min_ttl` | Floor on TTLs the source states (overrides `cache.min_ttl`, default `1d`); `0s` lets the source's headers or DNS TTLs shorten lifetimes freely. |
 
 ## Admin endpoint
 

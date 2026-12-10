@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -25,6 +26,22 @@ from .store import Entry, Store
 log = logging.getLogger(__name__)
 
 HEADER = "X-Source-Cache"
+
+# Library and command-line defaults that identify no one. Sources such as SEC and
+# Wikidata refuse them, so a source's ``user_agent`` replaces them (and a missing one).
+GENERIC_UA = re.compile(
+    r"^(curl|wget|python-httpx|httpx|python-requests|python-urllib|aiohttp|go-http-client|okhttp|java"
+    r"|libwww-perl|node-fetch|undici|axios|node)\b", re.IGNORECASE)
+
+
+def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The request headers to send upstream: the client's, with a generic User-Agent replaced."""
+    if source is None or not source.user_agent:
+        return headers
+    uas = [v for k, v in headers if k.lower() == "user-agent"]
+    if uas and any(v.strip() and not GENERIC_UA.match(v.strip()) for v in uas):
+        return headers  # the tool identifies itself: keep it
+    return [(k, v) for k, v in headers if k.lower() != "user-agent"] + [("User-Agent", source.user_agent)]
 
 
 @dataclass
@@ -202,7 +219,8 @@ class CacheService:
             mm.bypass += 1
             mm.upstream += 1
             try:
-                r = await self.pool.request(req.method, req.url, req.headers, req.body, limits)
+                r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
+                                            req.body, limits)
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -230,7 +248,8 @@ class CacheService:
     async def _fill(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
         mm = self.m(source.name)
         mm.upstream += 1
-        r: UpstreamResponse = await self.pool.request(req.method, req.url, req.headers, req.body, limits)
+        r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
+                                                      req.body, limits)
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
 
@@ -246,7 +265,8 @@ class CacheService:
             mm.not_stored["upstream says no-store"] += 1
             return
         base = source.negative_ttl if verdict.negative else source.ttl
-        lifetime = ttlmod.effective(base, self.config.max_ttl, stated.seconds, verdict.stated_ttl)
+        floor = source.min_ttl if source.min_ttl is not None else self.config.min_ttl
+        lifetime = ttlmod.effective(base, self.config.max_ttl, stated.seconds, verdict.stated_ttl, min_ttl=floor)
         if lifetime < 1:
             mm.not_stored["TTL under 1s"] += 1
             return

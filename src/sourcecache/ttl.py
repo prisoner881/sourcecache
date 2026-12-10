@@ -122,7 +122,14 @@ def from_dns_json(body: bytes) -> DnsInfo:
     return DnsInfo(True, True, _negative_ttl(soa_ttl, soa_min))
 
 
-def effective(source_ttl: float, max_ttl: float, *stated: float | None) -> float:
-    """The shortest of the source's TTL, the hard ceiling and any TTL the answer states."""
-    vals = [source_ttl, max_ttl] + [s for s in stated if s is not None]
+def effective(source_ttl: float, max_ttl: float, *stated: float | None, min_ttl: float = 0.0) -> float:
+    """The shortest of the source's TTL, the hard ceiling and any TTL the answer states.
+
+    A stated TTL counts as at least ``min_ttl``, so an upstream's short max-age
+    cannot cut the lifetime below that floor. The floor never raises the
+    lifetime above the source's TTL or the hard ceiling.
+    """
+    ceiling = min(source_ttl, max_ttl)
+    floor = min(max(0.0, min_ttl), ceiling)
+    vals = [ceiling] + [max(s, floor) for s in stated if s is not None]
     return max(0.0, min(vals))

@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.1.0 — 2026-12-09
+
+- **Minimum TTL**: new `cache.min_ttl` (default `1d`) and per-source `min_ttl`. A TTL stated by the answer (Cache-Control/Expires, DNS record TTLs) can still shorten a lifetime, but not below this floor, and the floor never raises a lifetime above the source's `ttl`/`negative_ttl` or `cache.max_ttl`. Live testing found www.sec.gov sending `max-age=13` and query.wikidata.org `max-age=300`, which cut their 1d and 7d TTLs to seconds and minutes. Set `min_ttl: 0s` for the old behaviour.
+- **Per-source `user_agent`**: replaces a missing or generic client User-Agent (curl, python-httpx, python-requests, …) on requests sent upstream; a tool's own descriptive User-Agent is kept. Live testing found query.wikidata.org answering 403 to python-httpx and curl through the proxy, and SEC requires a contact address. No User-Agent is built in: set it in your local configuration.
+
 ## 0.0.1 — 2026-12-09
 
 First release.

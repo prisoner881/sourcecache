@@ -22,6 +22,7 @@ cache:
   prune_interval: 10m
   max_body: 512MiB
   honor_upstream_ttl: true
+  min_ttl: 1d                   # a source's max-age / Expires / DNS TTL never shortens a lifetime below this
 
 outbound:
   # Requests are spread across all of these. Name an interface (its IPv4
@@ -50,6 +51,13 @@ sources:
   # Change a built-in source by naming it:
   - name: crtsh
     limits: {concurrency: 1, interval: 2s}
+  # SEC and Wikidata refuse generic User-Agents (curl, python-httpx, ...); replace them with yours:
+  # - name: sec
+  #   user_agent: "Your Company you@example.com"
+  # - name: sec_archives
+  #   user_agent: "Your Company you@example.com"
+  # - name: wikidata
+  #   user_agent: "Your Company you@example.com"
   # Turn one off:
   # - name: pudl
   #   enabled: false

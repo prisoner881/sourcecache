@@ -105,6 +105,52 @@ def test_effective_ttl_is_the_shortest():
     assert ttl.effective(40 * 86400, 30 * 86400) == 30 * 86400
 
 
+def test_min_ttl_floors_stated_ttls_only():
+    day = 86400.0
+    # SEC-style max-age=13 cannot cut a 1d source below the 1d floor
+    assert ttl.effective(day, 30 * day, 13, None, min_ttl=day) == day
+    # wikidata: max-age=300 on a 7d source is floored to 1d, not raised to 7d
+    assert ttl.effective(7 * day, 30 * day, 300, None, min_ttl=day) == day
+    # a long stated TTL still applies between the floor and the source TTL
+    assert ttl.effective(7 * day, 30 * day, 2 * day, None, min_ttl=day) == 2 * day
+    # the floor never raises a short configured TTL (negative_ttl 1h)
+    assert ttl.effective(3600, 30 * day, 60, None, min_ttl=day) == 3600
+    # DNS record TTLs are floored too
+    assert ttl.effective(day, 30 * day, None, 300, min_ttl=day) == day
+    # min_ttl 0 keeps the old behaviour
+    assert ttl.effective(day, 30 * day, 13, None, min_ttl=0) == 13
+
+
+def test_user_agent_replaces_only_generic_ones():
+    from sourcecache.service import upstream_headers
+    src = config.Source(name="sec", hosts=["www.sec.gov"], user_agent="Acme ops@example.com")
+    ua = lambda hs: [v for k, v in upstream_headers(src, hs) if k.lower() == "user-agent"]
+    assert ua([]) == ["Acme ops@example.com"]
+    assert ua([("User-Agent", "python-httpx/0.28.1")]) == ["Acme ops@example.com"]
+    assert ua([("user-agent", "curl/8.18.0"), ("Accept", "*/*")]) == ["Acme ops@example.com"]
+    assert ua([("User-Agent", "python-requests/2.32")]) == ["Acme ops@example.com"]
+    assert ua([("User-Agent", "domainfinder me@example.org")]) == ["domainfinder me@example.org"]
+    plain = config.Source(name="x", hosts=["x"])
+    assert upstream_headers(plain, [("User-Agent", "curl/8")]) == [("User-Agent", "curl/8")]
+    assert upstream_headers(None, []) == []
+
+
+def test_user_agent_config():
+    c = config.parse({"sources": [{"name": "sec", "user_agent": "Acme ops@example.com"}]})
+    assert next(s for s in c.sources if s.name == "sec").user_agent == "Acme ops@example.com"
+    assert next(s for s in c.sources if s.name == "wikidata").user_agent is None
+
+
+def test_min_ttl_config():
+    c = config.parse({})
+    assert c.min_ttl == 86400
+    assert all(s.min_ttl is None for s in c.sources)
+    c = config.parse({"cache": {"min_ttl": "0s"},
+                      "sources": [{"name": "doh", "min_ttl": "5m"}]})
+    assert c.min_ttl == 0
+    assert next(s for s in c.sources if s.name == "doh").min_ttl == 300
+
+
 def _dns_answer(rcode=dns.rcode.NOERROR, ttl_s=300, soa=None):
     q = dns.message.make_query("example.com", "A")
     r = dns.message.make_response(q)

@@ -30,7 +30,8 @@ cache:
   max_ttl: 30d              # hard ceiling; cannot be raised above 30d
   prune_interval: 10m       # how often expired answers are deleted
   max_body: 512MiB          # larger answers are relayed but not stored
-  honor_upstream_ttl: true  # a shorter Cache-Control max-age / Expires lowers the TTL
+  honor_upstream_ttl: true  # a shorter Cache-Control max-age / Expires lowers the TTL...
+  min_ttl: 1d               # ...but never below this (nor above the source's own ttl); sources may set min_ttl
 
 outbound:
   interfaces: []            # empty: one pseudo-interface using the system's default route
