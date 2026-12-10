@@ -132,8 +132,8 @@ class ProxyServer:
             elif self.config.passthrough == "reject":
                 await httpio.simple(writer, 403, f"sourcecache: {host} is not a cached source\n",
                                     keep_alive=head.keep_alive)
-            else:
-                await self._direct_http(head, body, writer)
+            elif not await self._direct_http(head, body, writer):
+                return
             if not head.keep_alive:
                 return
             head = await httpio.read_head(reader)
@@ -141,17 +141,25 @@ class ProxyServer:
                 await httpio.simple(writer, 400, "sourcecache: expected an absolute http:// URL\n")
                 return
 
-    async def _direct_http(self, head: httpio.RequestHead, body: bytes, writer) -> None:
+    async def _direct_http(self, head: httpio.RequestHead, body: bytes, writer) -> bool:
+        """Relay a request for an uncached plain-HTTP host. False: the connection was closed.
+
+        When the site cannot be reached, the client's connection is closed without an
+        answer, as a direct connection would fail. A made-up 502 would look like the
+        site's own answer: tools such as domainfinder take any HTTP status as a live site.
+        """
         from .outbound import DROP_REQUEST, DROP_RESPONSE
         hdrs = [(k, v) for k, v in head.headers if k.lower() not in DROP_REQUEST]
         try:
             r = await self._direct.request(head.method, head.target, headers=hdrs, content=body or None)
         except httpx.HTTPError as e:
-            await httpio.simple(writer, 502, f"sourcecache: {type(e).__name__}\n", keep_alive=head.keep_alive)
-            return
+            log.debug("pass-through %s %s: %s", head.method, head.target, type(e).__name__)
+            writer.close()
+            return False
         out = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in DROP_RESPONSE]
         await httpio.write_response(writer, r.status_code, out, r.content, reason=r.reason_phrase,
                                     keep_alive=head.keep_alive, head_only=head.method == "HEAD")
+        return True
 
     # -- decrypted requests (after CONNECT, or on the TLS listener) ---------------------
     async def _serve(self, reader, writer, scheme: str, host: str | None, port: int, fixed_host: bool) -> None:

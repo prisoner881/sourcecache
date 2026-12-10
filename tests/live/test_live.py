@@ -5,6 +5,7 @@ as failures with the upstream's status in the message.
 """
 
 import json
+import re
 import os
 import shutil
 import ssl
@@ -155,6 +156,11 @@ def test_stats(live):
 
 # -- a real tool through the proxy --------------------------------------------------
 
+# The tool comparisons include a direct run, which leaves through the host's default route
+# (ens33 here, kept for other tools' testing). Scheduled runs turn them off.
+TOOLS_OFF = pytest.mark.skipif(os.environ.get("SOURCECACHE_TEST_TOOLS", "1") == "0",
+                               reason="tool comparisons off (SOURCECACHE_TEST_TOOLS=0)")
+
 DNSCHECKER = Path(os.environ.get("SOURCECACHE_TEST_DNSCHECKER", Path.home() / "dnschecker/.venv/bin/dnschecker"))
 STABLE_CHECKS = ("domain", "delegation", "consistency", "caa", "mail", "takeover")
 
@@ -169,6 +175,7 @@ def run_dnschecker(tmp_path, name, env_extra):
 
 
 @pytest.mark.skipif(not DNSCHECKER.exists() or not shutil.which("env"), reason="dnschecker not installed")
+@TOOLS_OFF
 def test_dnschecker_matches_direct_and_hits_the_cache(live, tmp_path):
     bundle = tmp_path / "bundle.pem"
     bundle.write_bytes(Path(ssl.get_default_verify_paths().cafile or "/etc/ssl/certs/ca-certificates.crt").read_bytes()
@@ -208,6 +215,7 @@ def run_domainfinder(tmp_path, name, env_extra):
 
 @pytest.mark.skipif(os.environ.get("SOURCECACHE_TEST_DOMAINFINDER") != "1" or not DOMAINFINDER.exists(),
                     reason="set SOURCECACHE_TEST_DOMAINFINDER=1 (slow; uses HackerTarget's free quota)")
+@TOOLS_OFF
 def test_domainfinder_matches_direct_and_hits_the_cache(live, tmp_path):
     bundle = tmp_path / "bundle.pem"
     bundle.write_bytes(Path(ssl.get_default_verify_paths().cafile or "/etc/ssl/certs/ca-certificates.crt").read_bytes()
@@ -226,5 +234,63 @@ def test_domainfinder_matches_direct_and_hits_the_cache(live, tmp_path):
     assert first, "domainfinder verified no candidates through the proxy"
     assert hits_after > hits_before, "second domainfinder run produced no cache hits"
     for name, run in (("proxy1", first), ("proxy2", second)):
-        differ = {d: (run.get(d), direct.get(d)) for d in set(run) | set(direct) if run.get(d) != direct.get(d)}
+        assert set(run) == set(direct), f"{name}: different candidates verified"
+        # verdicts must match; a score may move when a registry rate-limits one run and not another
+        differ = {d: (run[d], direct[d]) for d in run if run[d][0] != direct[d][0]}
+        assert not differ, f"{name} verdicts differ from the direct run: {differ}"
+        scores = {d: (run[d][1], direct[d][1]) for d in run if run[d][1] != direct[d][1]}
+        if scores:
+            print(f"{name}: scores differ (verdicts the same): {scores}")
+
+
+# -- mailchecker ------------------------------------------------------------------------
+
+MAILCHECKER = Path(os.environ.get("SOURCECACHE_TEST_MAILCHECKER", Path.home() / "mailchecker/.venv/bin/mailchecker"))
+MC_DOMAIN = os.environ.get("SOURCECACHE_TEST_MAILCHECKER_DOMAIN", "jamf.com")
+# blocklists: DNS queries to the lists themselves, answered live; smtp: off (--no-smtp)
+MC_VOLATILE = {"blocklists", "smtp", "posture"}
+MC_LOOKUP_FAILED = re.compile(r"(_failed|_error|_unavailable|_timeout|_rate_limited)$")
+
+
+def run_mailchecker(tmp_path, name, env_extra):
+    out = tmp_path / f"mc-{name}.json"
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")} | env_extra
+    t0 = time.monotonic()
+    p = subprocess.run([str(MAILCHECKER), "--format", "json", "-o", str(out), "--no-smtp", "--dns", "doh",
+                        "--dkim-ct", MC_DOMAIN], env=env, capture_output=True, text=True, timeout=900)
+    assert p.returncode == 0, p.stderr[-2000:]
+    d = json.loads(out.read_text())["domains"][0]
+    verdicts, lookup_failures = {}, []
+    for c, v in d["checks"].items():
+        if c in MC_VOLATILE:
+            continue
+        found = []
+        for f in v["findings"]:
+            # an upstream lookup that failed in this run only (crt.sh down, rate limit): reported, not compared
+            if MC_LOOKUP_FAILED.search(f["id"]):
+                lookup_failures.append(f["id"])
+            else:
+                found.append((f["id"], f["status"]))
+        verdicts[c] = sorted(found)
+    return verdicts, lookup_failures, time.monotonic() - t0
+
+
+@pytest.mark.skipif(not MAILCHECKER.exists(), reason="mailchecker not installed")
+@TOOLS_OFF
+def test_mailchecker_matches_direct_and_hits_the_cache(live, tmp_path):
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_bytes(Path(ssl.get_default_verify_paths().cafile or "/etc/ssl/certs/ca-certificates.crt").read_bytes()
+                       + (live.tmp / "ca.pem").read_bytes())
+    proxied = {"HTTPS_PROXY": live.proxy, "HTTP_PROXY": live.proxy,
+               "SSL_CERT_FILE": str(bundle), "REQUESTS_CA_BUNDLE": str(bundle)}
+    first, f1, t1 = run_mailchecker(tmp_path, "proxy1", proxied)
+    hits_before = sum(s["hits"] for s in live.stats()["sources"].values())
+    second, f2, t2 = run_mailchecker(tmp_path, "proxy2", proxied)
+    hits_after = sum(s["hits"] for s in live.stats()["sources"].values())
+    direct, f3, t3 = run_mailchecker(tmp_path, "direct", {})
+    print(f"\nmailchecker {MC_DOMAIN}: proxy1 {t1:.0f}s, proxy2 {t2:.0f}s, direct {t3:.0f}s; "
+          f"cache hits +{hits_after - hits_before}; lookup failures proxy1 {f1}, proxy2 {f2}, direct {f3}")
+    assert hits_after > hits_before, "second mailchecker run produced no cache hits"
+    for name, run in (("proxy1", first), ("proxy2", second)):
+        differ = {c: (run.get(c), direct.get(c)) for c in set(run) | set(direct) if run.get(c) != direct.get(c)}
         assert not differ, f"{name} differs from the direct run: {differ}"

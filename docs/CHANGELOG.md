@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.2.2 — 2026-12-09
+
+- **Fix:** an uncached plain-HTTP site that cannot be reached is no longer answered with sourcecache's own `502 Bad Gateway`; the client's connection is closed, as a direct connection would fail. domainfinder counted the made-up 502 as a live website ("active (HTTP 502)" through the proxy, "resolves, no web response" directly). Failed HTTPS tunnels already behaved this way.
+- Live tests: the real command line end to end (`init-ca`, `trust-bundle`, `check-interfaces`, `env`, `serve` as its own process, SIGTERM, hit counts kept); mailchecker through the proxy compared with a direct run. Tool comparisons require the same verdicts; scores and failed upstream lookups that differ between runs are reported, not failed. `SOURCECACHE_TEST_TOOLS=0` turns the comparisons off (their direct runs use the host's default route).
+
 ## 0.2.1 — 2026-12-09
 
 First run across five VLAN subinterfaces (193-197, each NATed to its own public IP).

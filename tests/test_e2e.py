@@ -244,6 +244,19 @@ def test_doh_post_is_cached_and_answers_carry_the_callers_id(tmp_path, upstream)
     run(t())
 
 
+def test_unreachable_plain_http_site_fails_like_a_direct_connection(tmp_path, upstream):
+    """No made-up 502 for an uncached site that cannot be reached: the connection just closes."""
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            dead = f"http://127.0.0.1:{free_port()}/"  # nothing listens there
+            with pytest.raises(httpx.TransportError):
+                await c.get(dead)
+            r = await c.get(f"http://127.0.0.1:{upstream.port}/plain-ok")  # the proxy still works
+            assert r.status_code in (200, 404)
+
+    run(t())
+
+
 def test_plain_http_sources(tmp_path, upstream):
     async def t():
         async with running(tmp_path, upstream) as (app, c, *_):
