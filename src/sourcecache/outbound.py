@@ -301,7 +301,10 @@ class OutboundPool:
                                 iface.name, host)
 
     async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
-                      limits: Limits) -> UpstreamResponse:
+                      limits: Limits, rate_limited=None) -> UpstreamResponse:
+        """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
+        (it returns the cooldown in seconds, or None), rests that interface for this host and
+        the request moves to the next one; only when all are resting is the last such answer returned."""
         host = (urlsplit(url).hostname or "").lower()
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
@@ -332,12 +335,15 @@ class OutboundPool:
                 raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
             finally:
                 await self.release(host, iface)
-            if resp.status == 429:
+            quota = rate_limited(resp) if rate_limited is not None else None
+            if resp.status == 429 or quota is not None:
                 iface.rate_limited += 1
                 self._st(host, iface).rate_limited += 1
-                wait = retry_after_seconds(resp.header("retry-after"), self.config.default_cooldown)
+                wait = quota if quota is not None else retry_after_seconds(resp.header("retry-after"),
+                                                                            self.config.default_cooldown)
                 self.rest(host, iface, wait)
-                log.info("%s rate-limited %s for %.0fs; trying another interface", host, iface.name, wait)
+                log.info("%s rate-limited %s for %.0fs%s; trying another interface", host, iface.name, wait,
+                         " (quota message)" if resp.status != 429 else "")
                 last_429 = resp
                 continue
             return resp

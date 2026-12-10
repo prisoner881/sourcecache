@@ -93,6 +93,8 @@ class Source:
     limits: Limits = field(default_factory=Limits)
     host_limits: dict[str, Limits] = field(default_factory=dict)  # per-host overrides
     reject_body: list[re.Pattern] = field(default_factory=list)  # 2xx bodies that are really errors
+    rate_limit_body: list[re.Pattern] = field(default_factory=list)  # bodies that mean "quota spent for this IP"
+    rate_limit_cooldown: float | None = None  # rest per interface after one; None: Retry-After or default_cooldown
     cache_post: bool = False  # cache POSTs keyed on their body (read-only APIs such as DoH)
     honor_no_store: bool = False
     min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
@@ -221,6 +223,13 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
             reject.append(re.compile(str(pat)))
         except re.error as e:
             raise ConfigError(f"source {name}: reject_body {pat!r}: {e}") from None
+    rl_body = []
+    for pat in raw.get("rate_limit_body", []) or []:
+        try:
+            rl_body.append(re.compile(str(pat)))
+        except re.error as e:
+            raise ConfigError(f"source {name}: rate_limit_body {pat!r}: {e}") from None
+    rl_cool = raw.get("rate_limit_cooldown")
     return Source(
         name=name,
         hosts=hosts,
@@ -233,6 +242,8 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         limits=limits,
         host_limits=host_limits,
         reject_body=reject,
+        rate_limit_body=rl_body,
+        rate_limit_cooldown=None if rl_cool is None else duration(rl_cool, f"source {name}: rate_limit_cooldown"),
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
         min_ttl=min_ttl,

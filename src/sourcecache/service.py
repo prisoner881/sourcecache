@@ -224,7 +224,7 @@ class CacheService:
             mm.upstream += 1
             try:
                 r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                            req.body, limits)
+                                            req.body, limits, self._rate_limit_check(source))
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -261,9 +261,22 @@ class CacheService:
                     await self._maybe_store(source, key, req, db)
                     return _Fetched(db.status, db.reason, db.headers, db.body)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                                      req.body, limits)
+                                                      req.body, limits, self._rate_limit_check(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
+
+    def _rate_limit_check(self, source: Source | None):
+        """For OutboundPool.request: a source's "quota spent" answers (often 200 with a message)."""
+        if source is None or not source.rate_limit_body:
+            return None
+        cooldown = source.rate_limit_cooldown or self.config.default_cooldown
+
+        def check(resp: UpstreamResponse) -> float | None:
+            if resp.status >= 500:
+                return None
+            head = resp.body[:4096].decode("utf-8", "replace")
+            return cooldown if any(p.search(head) for p in source.rate_limit_body) else None
+        return check
 
     async def _maybe_store(self, source: Source, key: bytes, req: ClientRequest, r: UpstreamResponse) -> None:
         mm = self.m(source.name)

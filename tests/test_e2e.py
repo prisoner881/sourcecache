@@ -259,6 +259,30 @@ def test_unreachable_plain_http_site_fails_like_a_direct_connection(tmp_path, up
     run(t())
 
 
+def test_quota_message_moves_the_request_to_another_interface(tmp_path, upstream):
+    """A 200 that says "quota spent" (HackerTarget) rests that interface, like a 429."""
+    base = f"http://127.0.0.1:{upstream.port}"
+    extra = {"sources": [{"name": "crtsh", "limits": FAST, "crtsh_database": False,
+                          "rate_limit_body": ["(?i)api count exceeded"], "rate_limit_cooldown": "1h"}],
+             "upstream_override": {"crt.sh": base}}
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            url = "https://crt.sh/?q=quota&output=json&quota_from=127.0.0.1,127.0.0.2"
+            r = await c.get(url)
+            assert r.status_code == 200 and r.json()[0]["n"] >= 1  # answered from 127.0.0.3
+            assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
+            st = await app.service.stats()
+            assert {i["name"]: i["rate_limited"] for i in st["interfaces"]} == {"lo0": 1, "lo1": 1, "lo2": 0}
+            assert st["resting"]["crt.sh"].keys() == {"lo0", "lo1"}
+            assert min(st["resting"]["crt.sh"].values()) > 3000  # the source's 1h, not the 60s default
+            # every interface spent: the tool gets the quota message, and it is not cached
+            r = await c.get("https://crt.sh/?q=q2&output=json&quota_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert b"API count exceeded" in r.content and r.headers["x-source-cache"].startswith("MISS")
+
+    run(t())
+
+
 def test_plain_http_sources(tmp_path, upstream):
     async def t():
         async with running(tmp_path, upstream) as (app, c, *_):

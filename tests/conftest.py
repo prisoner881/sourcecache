@@ -66,6 +66,8 @@ def make_handler(up: Upstream):
                 time.sleep(float(q["slow"]))
             if q.get("ratelimit_from") == client:
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if client in q.get("quota_from", "").split(","):  # a quota message with status 200 (HackerTarget)
+                return self._send(200, b"API count exceeded - Increase Quota with Membership", "text/plain")
             if parts.path == "/dns-query" and self.command == "POST":
                 qm = dns.message.from_wire(body_in)
                 r = dns.message.make_response(qm)
