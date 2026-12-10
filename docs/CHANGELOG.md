@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.5.2 — 2026-12-10
+
+- Rotation stats: `rescued_later` counts answers from one interface while others rest after earlier refusals from that host (`rescued` only counted rescues within one request). Found when HackerTarget, its quota spent on the first five VLANs, answered from a newly added one.
+
 ## 0.5.1 — 2026-12-10
 
 - **Daily quotas rest until their reset**: per-source `rate_limit_reset_utc: "HH:MM"` rests a refused IP until the next reset instead of a fixed time (unless the source states a retry time). HackerTarget's free quota resets at 01:10 UTC, so a spent IP is not asked again until then (it was asked every hour and refused).

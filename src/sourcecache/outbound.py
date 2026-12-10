@@ -149,6 +149,7 @@ class OutboundPool:
         # per upstream host: how often moving to another interface helped
         #   rescued: refused (429, quota, 403, connect failure) on one interface, answered on another
         #   refused_everywhere: refused on every interface that was tried; the refusal went back
+        #   rescued_later: answered while other interfaces rested after earlier refusals from the host
         #   all_resting: every interface was already resting for the host; not sent at all
         self.rotation: dict[str, Counter] = {}
         # every refusal goes to the cache database (rate_limit_event, availability) through this
@@ -336,6 +337,8 @@ class OutboundPool:
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
         rot = self.rotation.setdefault(host, Counter())
+        now_m = time.monotonic()
+        resting_before = any(st.rest_until > now_m for (h, _), st in self._state.items() if h == host)
         while True:
             try:
                 iface = await self.acquire(host, limits, tried)
@@ -391,6 +394,8 @@ class OutboundPool:
             if last_429 is not None or last_error is not None:
                 rot["rescued"] += 1
                 log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
+            elif resting_before:
+                rot["rescued_later"] += 1  # other IPs were resting after earlier refusals; this one answered
             return resp
 
     # -- raw TCP (WHOIS) ---------------------------------------------------------------

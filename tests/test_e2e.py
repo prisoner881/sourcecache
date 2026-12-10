@@ -300,6 +300,9 @@ def test_403_moves_to_another_interface_where_configured(tmp_path, upstream):
             st = await app.service.stats()
             assert st["rotation"]["crt.sh"] == {"refusals": 2, "rescued": 1}
             assert set(st["resting"]["crt.sh"]) == {"lo0", "lo1"}
+            # a later request skips the resting interfaces and is answered by the third
+            await c.get("https://crt.sh/?q=later&output=json")
+            assert (await app.service.stats())["rotation"]["crt.sh"]["rescued_later"] == 1
             # blocked on every interface: the 403 goes back, uncached; then nothing is sent at all
             r = await c.get("https://crt.sh/?q=b2&output=json&forbid_from=127.0.0.1,127.0.0.2,127.0.0.3")
             assert r.status_code == 403 and r.headers["x-source-cache"].startswith("MISS")
