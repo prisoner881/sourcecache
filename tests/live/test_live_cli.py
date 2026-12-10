@@ -48,10 +48,10 @@ def cfg(tmp_path):
     return path
 
 
-def wait_healthy(admin, proc, timeout=60):
+def wait_healthy(admin, proc, log_path, timeout=60):
     t0 = time.monotonic()
     while time.monotonic() - t0 < timeout:
-        assert proc.poll() is None, proc.stderr.read()
+        assert proc.poll() is None, f"serve exited ({proc.returncode}):\n" + log_path.read_text()[-3000:]
         try:
             if httpx.get(f"http://{admin}/healthz", timeout=2).text.strip() == "ok":
                 return
@@ -87,7 +87,7 @@ def test_cli_end_to_end(cfg, tmp_path):
     proc = subprocess.Popen([str(EXE), "-c", str(cfg), "serve"], cwd=tmp_path, stdout=log,
                             stderr=subprocess.STDOUT, text=True)
     try:
-        wait_healthy(admin, proc)
+        wait_healthy(admin, proc, tmp_path / "serve.log")
         # a tool's view: curl with only the printed variables
         url = "https://dns.google/resolve?name=example.com&type=MX"
         states = []

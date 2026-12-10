@@ -236,9 +236,15 @@ def test_crtsh_database_answers_exactly_like_the_web_api(live, url):
     if api.status_code != 200 or "json" not in api.headers.get("content-type", ""):
         pytest.skip(f"crt.sh web API answered {api.status_code}; database answered {len(db.json())} rows")
     a, d = api.json(), db.json()
-    # the same certificates, the same fields; a certificate logged between the two requests may differ
+    # The same certificates, the same fields. crt.sh's web front end can serve an older copy of a
+    # search, so the database may also hold certificates logged since: only newer IDs may be extra.
     ids_a, ids_d = {r["id"] for r in a}, {r["id"] for r in d}
-    assert len(ids_a ^ ids_d) <= max(2, len(ids_a) // 100), (len(ids_a), len(ids_d), sorted(ids_a ^ ids_d)[:10])
+    missing = ids_a - ids_d
+    assert len(missing) <= max(2, len(ids_a) // 100), ("web API rows missing from the database", sorted(missing)[:10])
+    newer = ids_d - ids_a
+    assert all(i > min(ids_a, default=0) for i in newer), ("older certificates only in the database", sorted(newer)[:10])
+    if newer:
+        print(f"database has {len(newer)} certificate(s) newer than the web API's copy: {sorted(newer)[:5]}")
     by_id = {r["id"]: r for r in a}
     differ = [(r, by_id[r["id"]]) for r in d if r["id"] in by_id and r != by_id[r["id"]]]
     assert not differ, differ[:3]

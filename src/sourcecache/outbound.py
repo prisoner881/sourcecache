@@ -111,6 +111,10 @@ class OutIface:
         return []
 
 
+UNCHECKED = "not checked: "  # prefix of problems that mean "could not ask", not "misconfigured"
+PUBLIC_IP_TRIES = 3
+
+
 def interface_ipv4(name: str) -> str | None:
     """The IPv4 address of a network interface (Linux), or None."""
     try:
@@ -170,8 +174,13 @@ class OutboundPool:
         log.info("outbound interfaces: %s", ", ".join(f"{i.name}={i.address or 'default route'}" for i in self.ifaces))
         if check_public_ips and self.config.interfaces and self.config.public_ip_check_url:
             problems = await self.check_public_ips()
-            if problems and self.config.public_ip_check_enforce:
-                raise RuntimeError("public IP check failed: " + "; ".join(problems))
+            unknown = [p for p in problems if p.startswith(UNCHECKED)]
+            real = [p for p in problems if not p.startswith(UNCHECKED)]
+            for p in unknown:  # the echo service did not answer: not a reason to stay down
+                log.warning("public IP check: %s; starting anyway", p)
+            if real and self.config.public_ip_check_enforce:
+                raise RuntimeError("public IP check failed: " + "; ".join(real))
+            problems = real
             for p in problems:
                 log.warning("public IP check: %s", p)
 
@@ -181,13 +190,20 @@ class OutboundPool:
         problems: list[str] = []
 
         async def one(i: OutIface) -> None:
-            try:
-                r = await i.client.get(url, timeout=self.config.connect_timeout + 10)
-                i.observed_public_ip = r.text.strip() if r.status_code == 200 else None
-                if i.observed_public_ip is None:
-                    problems.append(f"{i.name}: {url} answered {r.status_code}")
-            except httpx.HTTPError as e:
-                problems.append(f"{i.name}: {type(e).__name__} reaching {url}")
+            why = ""
+            for attempt in range(PUBLIC_IP_TRIES):  # an echo service hiccup must not keep sourcecache down
+                if attempt:
+                    await asyncio.sleep(2 * attempt)
+                try:
+                    r = await i.client.get(url, timeout=self.config.connect_timeout + 10)
+                    if r.status_code == 200 and r.text.strip():
+                        i.observed_public_ip = r.text.strip()
+                        return
+                    why = f"{url} answered {r.status_code}"
+                except httpx.HTTPError as e:
+                    why = f"{type(e).__name__} reaching {url}"
+            i.observed_public_ip = None
+            problems.append(f"{UNCHECKED}{i.name}: {why} ({PUBLIC_IP_TRIES} tries)")
 
         await asyncio.gather(*(one(i) for i in self.ifaces))
         seen: dict[str, str] = {}

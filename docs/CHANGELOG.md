@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.3.2 — 2026-12-10
+
+- **Fix:** sourcecache refused to start when the public-IP echo service (`public_ip_check.url`) failed once for one interface, so a hiccup there at boot kept it down. Each interface is now asked up to three times; one that still cannot be checked is logged as a warning and sourcecache starts. Interfaces that share a public IP, or differ from a configured `public_ip`, still stop it (`enforce: true`). `sourcecache check-interfaces` still reports every problem.
+- Live tests, after a night of runs every few minutes (147 runs, 37 with one failure each, none a sourcecache bug): crt.sh's web front end can serve an older copy of a search, so the database may hold newer certificates (only newer IDs may be extra); a connection error that moved to another interface no longer fails the stats check; a `serve` that exits early in the CLI test now shows its log instead of crashing the assertion.
+
 ## 0.3.1 — 2026-12-09
 
 - **Quota messages move the request to another public IP**, like a 429. Some sources say "quota spent" in a normal 200 answer (HackerTarget: "API count exceeded"). New per-source `rate_limit_body` patterns rest that interface for that host (`rate_limit_cooldown`, 1h for HackerTarget's daily quota) and retry the request from the next interface. Only when every interface is resting does the tool get the quota message (never cached), as it would directly.

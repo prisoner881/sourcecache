@@ -407,3 +407,59 @@ def test_sections_merge_key_by_key():
     c = config.parse({"whois": {"listeners": [{"listen": "127.0.0.1:4343", "server": "whois.example"}]}})
     assert c.whois_listeners and c.whois_rate_limit_patterns and c.whois_no_match_patterns
     assert c.whois_ttl == 86400
+
+
+def _echo_server(answer: bytes):
+    """An HTTP server that answers every request with ``answer`` (a fake checkip service)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *a):
+            pass
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _ip_check_pool(url):
+    from sourcecache.outbound import OutboundPool
+    c = config.parse({"outbound": {"interfaces": [{"name": "a", "address": "127.0.0.1"},
+                                                  {"name": "b", "address": "127.0.0.2"}],
+                                   "public_ip_check": {"url": url, "enforce": True}}})
+    return OutboundPool(c)
+
+
+def test_unreachable_ip_echo_service_does_not_stop_startup(monkeypatch):
+    from sourcecache import outbound
+    from .conftest import free_port
+    monkeypatch.setattr(outbound, "PUBLIC_IP_TRIES", 1)
+
+    async def run():
+        pool = _ip_check_pool(f"http://127.0.0.1:{free_port()}/")  # nothing listens
+        await pool.start(check_public_ips=True)  # warns, starts
+        assert all(i.observed_public_ip is None for i in pool.ifaces)
+        await pool.close()
+
+    asyncio.run(run())
+
+
+def test_shared_public_ip_still_stops_startup():
+    srv = _echo_server(b"203.0.113.9\n")
+
+    async def run():
+        pool = _ip_check_pool(f"http://127.0.0.1:{srv.server_address[1]}/")
+        with pytest.raises(RuntimeError, match="both appear as 203.0.113.9"):
+            await pool.start(check_public_ips=True)
+        await pool.close()
+
+    try:
+        asyncio.run(run())
+    finally:
+        srv.shutdown()
