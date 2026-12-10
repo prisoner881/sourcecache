@@ -139,3 +139,16 @@ def whois_upstream():
     yield srv
     srv.shutdown()
     srv.server_close()
+
+
+def pytest_addoption(parser):
+    parser.addoption("--live", action="store_true", help="also run tests/live against the real sources")
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--live"):
+        return
+    skip = pytest.mark.skip(reason="live test: run with --live")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip)

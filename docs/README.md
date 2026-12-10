@@ -171,6 +171,8 @@ pytest
 
 The end-to-end tests run sourcecache against fake upstream servers, using 127.0.0.1, 127.0.0.2 and 127.0.0.3 as three outbound interfaces. They need no network access.
 
+`pytest --live` also runs `tests/live` against the real sources (about a minute; needs network access). It checks MISS then HIT for each source, RDAP redirects, that uncached hosts keep their real certificate, the TTL floor, User-Agent replacement and `/stats`. If `~/dnschecker/.venv/bin/dnschecker` exists (or `$SOURCECACHE_TEST_DNSCHECKER` names one), it also runs dnschecker through the proxy and directly and compares the results. SEC and Wikidata need a User-Agent: `$SOURCECACHE_TEST_USER_AGENT`, or the `sec` source's `user_agent` in `./sourcecache.yaml`; without one those tests are skipped.
+
 ## Documentation
 
 | File | Contents |

@@ -34,3 +34,4 @@ sourcecache = ["data/*.yaml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["live: needs network access to the real sources (run with --live)"]

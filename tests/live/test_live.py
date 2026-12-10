@@ -1,0 +1,152 @@
+"""Live tests against the real sources. Run with ``pytest --live``.
+
+They need network access and take a minute or two; upstream outages show up
+as failures with the upstream's status in the message.
+"""
+
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+pytestmark = pytest.mark.live
+
+DAY = 86400
+
+# (url, source, expected status)
+CACHED = [
+    ("https://crt.sh/?q=example.com&output=json", "crtsh", 200),
+    ("https://rdap.org/domain/example.com", "rdap_domain", 302),
+    ("https://rdap.arin.net/registry/ip/8.8.8.8", "rdap_ip", 200),
+    ("https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=Apple%20Inc.", "gleif", 200),
+    ("https://data.iana.org/rdap/dns.json", "iana", 200),
+    ("https://dns.google/resolve?name=example.com&type=A", "doh", 200),
+]
+NEEDS_UA = [
+    ("https://www.sec.gov/files/company_tickers.json", "sec", 200),
+    ("https://query.wikidata.org/sparql?query=SELECT%20%3Fx%20WHERE%20%7B%20%3Fx%20%3Fy%20wd%3AQ312%20%7D"
+     "%20LIMIT%201&format=json", "wikidata", 200),
+]
+
+
+def get(live, url, tries=3, **kw):
+    """GET through the proxy; retry upstream 5xx (never cached) a few times."""
+    for i in range(tries):
+        r = live.client.get(url, **kw)
+        if r.status_code < 500 or i == tries - 1:
+            return r
+        time.sleep(5)
+    return r
+
+
+def state(r):
+    return r.headers.get("x-source-cache", "").split(";")[0]
+
+
+def miss_then_hit(live, url, source, status, **kw):
+    r1 = get(live, url, **kw)
+    assert r1.status_code == status, f"{url}: {r1.status_code} {r1.headers.get('x-source-cache')} {r1.text[:200]}"
+    assert state(r1) in ("MISS", "HIT"), r1.headers.get("x-source-cache")
+    assert f"source={source}" in r1.headers["x-source-cache"]
+    r2 = get(live, url, **kw)
+    assert r2.status_code == status
+    assert r2.headers["x-source-cache"] == f"HIT; source={source}"
+    assert r2.content == r1.content
+    return r1
+
+
+@pytest.mark.parametrize("url,source,status", CACHED, ids=[c[1] for c in CACHED])
+def test_cached(live, url, source, status):
+    miss_then_hit(live, url, source, status)
+
+
+@pytest.mark.parametrize("url,source,status", NEEDS_UA, ids=[c[1] for c in NEEDS_UA])
+def test_cached_with_generic_client_user_agent(live, needs_user_agent, url, source, status):
+    """The client sends httpx's default User-Agent; sourcecache replaces it, so SEC/Wikidata answer."""
+    assert live.client.headers["user-agent"].startswith("python-httpx/")
+    miss_then_hit(live, url, source, status)
+
+
+def test_rdap_redirect_target_is_cached(live):
+    r = get(live, "https://rdap.org/domain/example.com")
+    assert r.status_code == 302
+    miss_then_hit(live, r.headers["location"], "rdap_domain", 200)
+
+
+def test_uncached_host_is_tunnelled_with_its_real_certificate(live):
+    """Only the system CAs: a sourcecache certificate here would fail verification."""
+    with httpx.Client(proxy=live.proxy, verify=ssl.create_default_context(), timeout=60) as c:
+        r = c.get("https://www.example.com/")
+    assert r.status_code == 200
+    assert "x-source-cache" not in r.headers
+
+
+def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
+    for url, source, status in CACHED:
+        get(live, url)
+    rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry")
+    assert rows
+    by_source = {s.name: s for s in live.config.sources}
+    for source, request, lifetime in rows:
+        src = by_source[source]
+        floor = src.min_ttl if src.min_ttl is not None else live.config.min_ttl
+        assert lifetime <= src.ttl + 1, (request, lifetime)
+        assert lifetime >= min(floor, src.negative_ttl) - 1, (request, lifetime)
+
+
+def test_sec_short_max_age_is_floored(live, needs_user_agent):
+    get(live, NEEDS_UA[0][0])
+    (lifetime,), = live.sql("SELECT expires_at - fetched_at FROM cache_entry WHERE source = 'sec'")
+    assert lifetime >= DAY - 1  # SEC sends max-age of a few seconds
+
+
+def test_stats(live):
+    for url, source, status in CACHED:
+        get(live, url)
+        get(live, url)  # a hit even when this test runs alone
+    st = live.stats()
+    for _, source, _ in CACHED:
+        s = st["sources"][source]
+        assert s["hits"] >= 1 and s["errors"] == 0, (source, s)
+    assert all(i["errors"] == 0 for i in st["interfaces"]), st["interfaces"]
+    names = {i["name"] for i in st["interfaces"]}
+    expected = {i.name for i in live.config.interfaces} or {"default"}
+    assert names == expected, (names, expected)
+    assert all(i["requests"] > 0 for i in st["interfaces"]), st["interfaces"]  # every interface carries traffic
+
+
+# -- a real tool through the proxy --------------------------------------------------
+
+DNSCHECKER = Path(os.environ.get("SOURCECACHE_TEST_DNSCHECKER", Path.home() / "dnschecker/.venv/bin/dnschecker"))
+STABLE_CHECKS = ("domain", "delegation", "consistency", "caa", "mail", "takeover")
+
+
+def run_dnschecker(tmp_path, name, env_extra):
+    out = tmp_path / f"{name}.json"
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")} | env_extra
+    subprocess.run([str(DNSCHECKER), "--format", "json", "-o", str(out), "--no-propagation", "example.com"],
+                   env=env, check=True, capture_output=True, timeout=600)
+    d = json.loads(out.read_text())["domains"][0]
+    return {c: d["checks"][c]["status"] for c in STABLE_CHECKS if c in d["checks"]}
+
+
+@pytest.mark.skipif(not DNSCHECKER.exists() or not shutil.which("env"), reason="dnschecker not installed")
+def test_dnschecker_matches_direct_and_hits_the_cache(live, tmp_path):
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_bytes(Path(ssl.get_default_verify_paths().cafile or "/etc/ssl/certs/ca-certificates.crt").read_bytes()
+                       + (live.tmp / "ca.pem").read_bytes())
+    proxied = {"HTTPS_PROXY": live.proxy, "HTTP_PROXY": live.proxy,
+               "SSL_CERT_FILE": str(bundle), "REQUESTS_CA_BUNDLE": str(bundle)}
+    first = run_dnschecker(tmp_path, "proxy1", proxied)
+    hits_before = sum(s["hits"] for s in live.stats()["sources"].values())
+    second = run_dnschecker(tmp_path, "proxy2", proxied)
+    hits_after = sum(s["hits"] for s in live.stats()["sources"].values())
+    direct = run_dnschecker(tmp_path, "direct", {})
+    assert hits_after > hits_before, "second dnschecker run produced no cache hits"
+    assert first == direct and second == direct, (first, second, direct)
