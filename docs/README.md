@@ -130,8 +130,9 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `host_limits` overrides for single hosts. |
 | `cache_post` | Cache POSTs keyed on their body (read-only APIs only). |
 | `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
+| `rate_limit_status`, `rate_limit_home_redirect` | Statuses (e.g. `[403]`) or a redirect to the site's home page that mean "this IP is blocked": the request moves to the next interface, like a 429. Set for the scraped sources. |
 | `rate_limit_body`, `rate_limit_cooldown` | Regular expressions for answers that mean "quota spent for this IP" although the status is not 429 (HackerTarget answers 200). Such an answer rests that interface for that host (`rate_limit_cooldown`, default `outbound.default_cooldown`) and the request moves to the next interface. |
-| `user_agent` | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
+| `user_agent` (also top-level, for every source) | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |
 | `min_ttl` | Floor on TTLs the source states (overrides `cache.min_ttl`, default `1d`); `0s` lets the source's headers or DNS TTLs shorten lifetimes freely. |
 
 ## crt.sh: database first, web API as fallback

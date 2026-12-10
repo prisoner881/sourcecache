@@ -178,6 +178,15 @@ def test_user_agent_replaces_only_generic_ones():
     assert upstream_headers(None, []) == []
 
 
+def test_global_user_agent_for_every_source():
+    c = config.parse({"user_agent": "Acme ops@example.com",
+                      "sources": [{"name": "sec", "user_agent": "SEC-specific a@b.c"}]})
+    assert all(s.user_agent for s in c.sources)
+    assert next(s for s in c.sources if s.name == "sitedossier").user_agent == "Acme ops@example.com"
+    assert next(s for s in c.sources if s.name == "sec").user_agent == "SEC-specific a@b.c"
+    assert all(s.user_agent is None for s in config.parse({}).sources)
+
+
 def test_user_agent_config():
     c = config.parse({"sources": [{"name": "sec", "user_agent": "Acme ops@example.com"}]})
     assert next(s for s in c.sources if s.name == "sec").user_agent == "Acme ops@example.com"

@@ -14,6 +14,7 @@ tests that need it are skipped.
 """
 
 import asyncio
+import json
 import os
 import ssl
 import threading
@@ -52,6 +53,8 @@ def configured_user_agent() -> str | None:
     ua = os.environ.get("SOURCECACHE_TEST_USER_AGENT", "").strip()
     if ua:
         return ua
+    if local_config().get("user_agent"):
+        return str(local_config()["user_agent"])
     for s in local_config().get("sources") or []:
         if s.get("name") == "sec" and s.get("user_agent"):
             return str(s["user_agent"])
@@ -66,8 +69,7 @@ class Live:
         self.user_agent = user_agent
         self.proxy_port, self.admin_port, self.whois_port = free_port(), free_port(), free_port()
         certs.create_ca(tmp / "ca.pem", tmp / "ca.key")
-        sources = [{"name": n, "user_agent": user_agent} for n in ("sec", "sec_archives", "wikidata")] \
-            if user_agent else []
+        sources = []
         self.config = config.parse({
             "listen": {"proxy": f"127.0.0.1:{self.proxy_port}", "admin": f"127.0.0.1:{self.admin_port}"},
             "ca": {"cert": "ca.pem", "key": "ca.key"},
@@ -78,6 +80,7 @@ class Live:
             "whois": {"listeners": [{"listen": f"127.0.0.1:{self.whois_port}",
                                      "server": "whois.verisign-grs.com"}]},
             "sources": sources,
+            **({"user_agent": user_agent} if user_agent else {}),
         }, base_dir=tmp)
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
@@ -131,6 +134,12 @@ def live(tmp_path_factory):
     try:
         yield lv
     finally:
+        out = os.environ.get("SOURCECACHE_TEST_STATS")  # the runner keeps each run's final /stats
+        if out:
+            try:
+                Path(out).write_text(json.dumps(lv.stats(), indent=1, default=str))
+            except Exception:  # noqa: BLE001 - reporting only
+                pass
         lv.stop()
 
 

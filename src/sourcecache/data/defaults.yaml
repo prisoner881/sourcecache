@@ -45,6 +45,10 @@ outbound:
 
 passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (direct) or refuse (reject)
 
+# user_agent: "Your Company you@example.com"   # replaces a missing or generic client User-Agent
+#   (curl, python-httpx, ...) for every source; a source's own user_agent wins. Set it in your
+#   local configuration: it usually holds a name and e-mail address.
+
 whois:
   listeners: []             # e.g. - {listen: 127.10.0.43:43, server: whois.verisign-grs.com}
   ttl: 1d
@@ -147,26 +151,37 @@ sources:
     ttl: 1d
     validate: json
     limits: {concurrency: 1, interval: 1s}
+    rate_limit_status: [403]           # a per-IP block: next interface
+    rate_limit_cooldown: 1h
 
   - name: thc                         # hypermass (ip.thc.org subdomains, CNAMEs, reverse DNS)
     hosts: [ip.thc.org]
     ttl: 1d
     limits: {concurrency: 1, interval: 1s}
+    rate_limit_status: [403]           # a per-IP block: next interface
+    rate_limit_cooldown: 1h
 
   - name: dnshistory                  # hypermass (scrape)
     hosts: [dnshistory.org]
     ttl: 7d
     limits: {concurrency: 1, interval: 2s}
+    rate_limit_status: [403]           # a per-IP block: next interface
+    rate_limit_cooldown: 1h
+    rate_limit_home_redirect: true    # dnshistory sends refused IPs to its home page
 
   - name: rapiddns                    # hypermass (scrape)
     hosts: [rapiddns.io]
     ttl: 1d
     limits: {concurrency: 1, interval: 2s}
+    rate_limit_status: [403]           # a per-IP block: next interface
+    rate_limit_cooldown: 1h
 
   - name: sitedossier                 # hypermass (scrape, plain HTTP)
     hosts: [www.sitedossier.com]
     ttl: 7d
     limits: {concurrency: 1, interval: 2s}
+    rate_limit_status: [403]           # a per-IP block: next interface
+    rate_limit_cooldown: 1h
 
   - name: ipverse                     # hypermass (ASN prefix lists on GitHub)
     hosts: [raw.githubusercontent.com]

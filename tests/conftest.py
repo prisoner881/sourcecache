@@ -66,6 +66,10 @@ def make_handler(up: Upstream):
                 time.sleep(float(q["slow"]))
             if q.get("ratelimit_from") == client:
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if client in q.get("forbid_from", "").split(","):  # a per-IP block
+                return self._send(403, b"<html>Forbidden</html>", "text/html")
+            if client in q.get("home_from", "").split(","):  # dnshistory's "go away"
+                return self._send(301, b"", "text/html", [("Location", "/")])
             if client in q.get("quota_from", "").split(","):  # a quota message with status 200 (HackerTarget)
                 return self._send(200, b"API count exceeded - Increase Quota with Membership", "text/plain")
             if parts.path == "/dns-query" and self.command == "POST":

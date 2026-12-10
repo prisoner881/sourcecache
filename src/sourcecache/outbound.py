@@ -19,6 +19,7 @@ itself is struggling and are returned as they are.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import fcntl
 import logging
 import socket
@@ -144,6 +145,11 @@ class OutboundPool:
         self._state: dict[tuple[str, str], _HostIfaceState] = {}
         self._cond: dict[str, asyncio.Condition] = {}
         self._tls = ssl.create_default_context()
+        # per upstream host: how often moving to another interface helped
+        #   rescued: refused (429, quota, 403, connect failure) on one interface, answered on another
+        #   refused_everywhere: refused on every interface that was tried; the refusal went back
+        #   all_resting: every interface was already resting for the host; not sent at all
+        self.rotation: dict[str, Counter] = {}
 
     # -- start-up ----------------------------------------------------------------------
     def _resolve(self, iface: Interface) -> OutIface:
@@ -325,10 +331,16 @@ class OutboundPool:
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
+        rot = self.rotation.setdefault(host, Counter())
         while True:
             try:
                 iface = await self.acquire(host, limits, tried)
             except AllInterfacesResting as e:
+                if last_429 is not None or last_error is not None:
+                    rot["refused_everywhere"] += 1
+                    log.info("%s: refused on every interface tried (%s)", host, ", ".join(sorted(tried)))
+                else:
+                    rot["all_resting"] += 1
                 if last_429 is not None:
                     return last_429
                 if last_error is not None:
@@ -342,6 +354,7 @@ class OutboundPool:
                 last_error = e
                 self.rest(host, iface, CONNECT_FAILURE_COOLDOWN)
                 log.info("%s via %s: %s; trying another interface", host, iface.name, type(e).__name__)
+                rot["refusals"] += 1
                 continue
             except httpx.TimeoutException as e:
                 iface.errors += 1
@@ -358,10 +371,14 @@ class OutboundPool:
                 wait = quota if quota is not None else retry_after_seconds(resp.header("retry-after"),
                                                                             self.config.default_cooldown)
                 self.rest(host, iface, wait)
-                log.info("%s rate-limited %s for %.0fs%s; trying another interface", host, iface.name, wait,
-                         " (quota message)" if resp.status != 429 else "")
+                log.info("%s refused %s (%s) for %.0fs; trying another interface", host, iface.name,
+                         resp.status if quota is None or resp.status != 200 else "quota message", wait)
+                rot["refusals"] += 1
                 last_429 = resp
                 continue
+            if last_429 is not None or last_error is not None:
+                rot["rescued"] += 1
+                log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
             return resp
 
     # -- raw TCP (WHOIS) ---------------------------------------------------------------
@@ -394,6 +411,24 @@ class OutboundPool:
                 last = e
         raise UpstreamError(f"{host}:{port}: cannot connect ({last})")
 
+    # -- rests that outlive the process ---------------------------------------------------
+    def export_rests(self) -> list[list]:
+        """[host, interface, until (unix time)] for rests still running: kept across restarts."""
+        now_m, now_w = time.monotonic(), time.time()
+        return [[host, name, now_w + st.rest_until - now_m]
+                for (host, name), st in self._state.items() if st.rest_until > now_m]
+
+    def import_rests(self, rests: list[list]) -> int:
+        now_m, now_w = time.monotonic(), time.time()
+        names = {i.name for i in self.ifaces}
+        n = 0
+        for host, name, until in rests:
+            if name in names and until > now_w:
+                st = self._state.setdefault((host, name), _HostIfaceState())
+                st.rest_until = max(st.rest_until, now_m + until - now_w)
+                n += 1
+        return n
+
     # -- reporting ---------------------------------------------------------------------
     def stats(self) -> dict:
         now = time.monotonic()
@@ -408,6 +443,7 @@ class OutboundPool:
                 for i in self.ifaces
             ],
             "resting": resting,
+            "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
 
 

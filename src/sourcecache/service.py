@@ -224,7 +224,7 @@ class CacheService:
             mm.upstream += 1
             try:
                 r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                            req.body, limits, self._rate_limit_check(source))
+                                            req.body, limits, self._rate_limit_check(source, req))
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -261,18 +261,24 @@ class CacheService:
                     await self._maybe_store(source, key, req, db)
                     return _Fetched(db.status, db.reason, db.headers, db.body)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
-                                                      req.body, limits, self._rate_limit_check(source))
+                                                      req.body, limits, self._rate_limit_check(source, req))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
 
-    def _rate_limit_check(self, source: Source | None):
-        """For OutboundPool.request: a source's "quota spent" answers (often 200 with a message)."""
-        if source is None or not source.rate_limit_body:
+    def _rate_limit_check(self, source: Source | None, req: ClientRequest | None = None):
+        """For OutboundPool.request: answers that mean "this IP is refused" for the source: a quota
+        message (often a 200), a listed status (403 on scraped sites), a redirect to the home page."""
+        if source is None or not (source.rate_limit_body or source.rate_limit_status or source.rate_limit_home_redirect):
             return None
         cooldown = source.rate_limit_cooldown or self.config.default_cooldown
 
         def check(resp: UpstreamResponse) -> float | None:
-            if resp.status >= 500:
+            if resp.status in source.rate_limit_status:
+                return cooldown
+            if (source.rate_limit_home_redirect and req is not None and 300 <= resp.status < 400
+                    and validate.redirects_to_home_page(resp.header("location") or "", req.host, req.path)):
+                return cooldown
+            if resp.status >= 500 or not source.rate_limit_body:
                 return None
             head = resp.body[:4096].decode("utf-8", "replace")
             return cooldown if any(p.search(head) for p in source.rate_limit_body) else None

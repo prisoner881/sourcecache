@@ -2,6 +2,14 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.4.0 — 2026-12-10
+
+- **403s and home-page redirects move the request to another public IP** for sources where they mean "this IP is blocked": per-source `rate_limit_status` (e.g. `[403]`) and `rate_limit_home_redirect`, with `rate_limit_cooldown`. On by default for the scraped and volunteer-run sources (grep.app, ip.thc.org, dnshistory, rapiddns, sitedossier); official APIs keep their 403s as answers. A 403 that comes back from every interface goes to the tool uncached, as before.
+- **Rotation is measured**: `/stats` has a `rotation` section per upstream host: `refusals`, `rescued` (refused on one interface, answered on another), `refused_everywhere` and `all_resting` (not sent, every interface was resting).
+- **Interface rests survive restarts**: they are saved in the cache database at shutdown and restored at start, so a site that blocked every interface for an hour is not asked again by the next process.
+- **One User-Agent for every source**: a top-level `user_agent` replaces a missing or generic client User-Agent for every source (a source's own `user_agent` wins).
+- Fix: when every interface was refused, the counters and log now say so (`refused on every interface tried`).
+
 ## 0.3.2 — 2026-12-10
 
 - **Fix:** sourcecache refused to start when the public-IP echo service (`public_ip_check.url`) failed once for one interface, so a hiccup there at boot kept it down. Each interface is now asked up to three times; one that still cannot be checked is logged as a warning and sourcecache starts. Interfaces that share a public IP, or differ from a configured `public_ip`, still stop it (`enforce: true`). `sourcecache check-interfaces` still reports every problem.

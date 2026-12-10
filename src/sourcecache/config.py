@@ -95,6 +95,8 @@ class Source:
     reject_body: list[re.Pattern] = field(default_factory=list)  # 2xx bodies that are really errors
     rate_limit_body: list[re.Pattern] = field(default_factory=list)  # bodies that mean "quota spent for this IP"
     rate_limit_cooldown: float | None = None  # rest per interface after one; None: Retry-After or default_cooldown
+    rate_limit_status: tuple[int, ...] = ()  # statuses that mean "this IP is refused" (403 for scraped sites)
+    rate_limit_home_redirect: bool = False  # a redirect to the site's home page means "this IP is refused"
     cache_post: bool = False  # cache POSTs keyed on their body (read-only APIs such as DoH)
     honor_no_store: bool = False
     min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
@@ -157,6 +159,7 @@ class Config:
     default_limits: Limits = field(default_factory=Limits)
 
     passthrough: str = "direct"  # direct | reject: CONNECTs to hosts that are not cached
+    user_agent: str | None = None  # every source's user_agent unless it sets its own
     sources: list[Source] = field(default_factory=list)
 
     whois_listeners: list[WhoisListener] = field(default_factory=list)
@@ -243,6 +246,8 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         host_limits=host_limits,
         reject_body=reject,
         rate_limit_body=rl_body,
+        rate_limit_status=tuple(int(s) for s in raw.get("rate_limit_status", []) or []),
+        rate_limit_home_redirect=bool(raw.get("rate_limit_home_redirect", False)),
         rate_limit_cooldown=None if rl_cool is None else duration(rl_cool, f"source {name}: rate_limit_cooldown"),
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
@@ -339,6 +344,12 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         raise ConfigError("passthrough: 'direct' or 'reject'")
 
     c.sources = [_parse_source(s, c.default_limits, c.max_ttl) for s in source_raws]
+    ua = merged.get("user_agent")
+    c.user_agent = str(ua).strip() or None if ua else None
+    if c.user_agent:
+        for s in c.sources:
+            if not s.user_agent:
+                s.user_agent = c.user_agent
 
     w = merged.get("whois", {}) or {}
     c.whois_listeners = []

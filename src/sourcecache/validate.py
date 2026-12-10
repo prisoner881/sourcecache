@@ -62,7 +62,7 @@ def _looks_like_html(headers: dict[str, str], body: bytes) -> bool:
     return start.startswith((b"<!doctype html", b"<html"))
 
 
-def _redirects_to_home_page(location: str, host: str | None, path: str | None) -> bool:
+def redirects_to_home_page(location: str, host: str | None, path: str | None) -> bool:
     """A redirect from a specific page to the same site's root: a soft refusal or "nothing here"
     (dnshistory.org answers blocked clients this way), not an answer worth keeping."""
     if host is None or path is None or path.strip("/") == "":
@@ -81,7 +81,7 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes,
     if 300 <= status < 400:
         if "location" not in headers:
             return Verdict(False, reason=f"redirect {status} without Location")
-        if _redirects_to_home_page(headers["location"], host, path):
+        if redirects_to_home_page(headers["location"], host, path):
             return Verdict(False, reason=f"redirect {status} to the site's home page")
         return Verdict(True)
     if status in source.negative_status:

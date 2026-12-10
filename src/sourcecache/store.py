@@ -90,6 +90,8 @@ class Store(Protocol):
     async def stats(self) -> dict[str, SourceStats]: ...
     async def flush_hits(self) -> None: ...
     async def fetched_at(self, key: bytes) -> float | None: ...
+    async def load_rests(self) -> list[list]: ...
+    async def save_rests(self, rests: list[list]) -> None: ...
     async def close(self) -> None: ...
 
 
@@ -246,6 +248,23 @@ class SQLiteStore:
             row = self._conn().execute("SELECT fetched_at FROM cache_entry WHERE key = ?", (key,)).fetchone()
             return row[0] if row else None
         return await self._run(q)
+
+    async def load_rests(self) -> list[list]:
+        """Interface rests saved by the last run ([host, interface, until])."""
+        def q() -> list[list]:
+            row = self._conn().execute("SELECT value FROM meta WHERE name='interface_rests'").fetchone()
+            try:
+                return json.loads(row[0]) if row else []
+            except ValueError:
+                return []
+        return await self._run(q)
+
+    async def save_rests(self, rests: list[list]) -> None:
+        def w() -> None:
+            self._conn().execute("INSERT INTO meta (name, value) VALUES ('interface_rests', ?)"
+                                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value", (json.dumps(rests),))
+            self._conn().commit()
+        await self._run(w)
 
     async def close(self) -> None:
         try:

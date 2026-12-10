@@ -21,7 +21,8 @@ FAST = {"concurrency": 4, "interval": 0}
 
 @contextlib.asynccontextmanager
 async def running(tmp_path, upstream, whois=None, extra=None):
-    certs.create_ca(tmp_path / "ca.pem", tmp_path / "ca.key")
+    if not (tmp_path / "ca.pem").exists():  # a second start in the same directory reuses it
+        certs.create_ca(tmp_path / "ca.pem", tmp_path / "ca.key")
     ports = {"proxy": free_port(), "admin": free_port(), "tls": free_port(), "whois": free_port()}
     base = f"http://127.0.0.1:{upstream.port}"
     raw = {
@@ -279,6 +280,69 @@ def test_quota_message_moves_the_request_to_another_interface(tmp_path, upstream
             # every interface spent: the tool gets the quota message, and it is not cached
             r = await c.get("https://crt.sh/?q=q2&output=json&quota_from=127.0.0.1,127.0.0.2,127.0.0.3")
             assert b"API count exceeded" in r.content and r.headers["x-source-cache"].startswith("MISS")
+
+    run(t())
+
+
+def _rotating(upstream, **source):
+    base = f"http://127.0.0.1:{upstream.port}"
+    return {"sources": [{"name": "crtsh", "limits": FAST, "crtsh_database": False, **source}],
+            "upstream_override": {"crt.sh": base}}
+
+
+def test_403_moves_to_another_interface_where_configured(tmp_path, upstream):
+    extra = _rotating(upstream, rate_limit_status=[403], rate_limit_cooldown="1h")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=blocked&output=json&forbid_from=127.0.0.1,127.0.0.2")
+            assert r.status_code == 200 and r.json()[0]["n"] >= 1
+            st = await app.service.stats()
+            assert st["rotation"]["crt.sh"] == {"refusals": 2, "rescued": 1}
+            assert set(st["resting"]["crt.sh"]) == {"lo0", "lo1"}
+            # blocked on every interface: the 403 goes back, uncached; then nothing is sent at all
+            r = await c.get("https://crt.sh/?q=b2&output=json&forbid_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 403 and r.headers["x-source-cache"].startswith("MISS")
+            r = await c.get("https://crt.sh/?q=b3&output=json")
+            assert r.status_code == 503 and b"rate-limited" in r.content
+            rot = (await app.service.stats())["rotation"]["crt.sh"]
+            assert rot["refused_everywhere"] == 1 and rot["all_resting"] == 1
+
+    run(t())
+
+
+def test_403_is_an_answer_where_not_configured(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra=_rotating(upstream)) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=blocked&output=json&forbid_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 403
+            assert upstream.count("blocked") == 1  # asked once, not on every interface
+
+    run(t())
+
+
+def test_home_page_redirect_moves_to_another_interface(tmp_path, upstream):
+    extra = _rotating(upstream, rate_limit_home_redirect=True, rate_limit_cooldown="1h")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get("https://crt.sh/subdomains/1/x?output=json&home_from=127.0.0.1")
+            assert r.status_code == 200
+            assert (await app.service.stats())["rotation"]["crt.sh"]["rescued"] == 1
+
+    run(t())
+
+
+def test_rests_survive_a_restart(tmp_path, upstream):
+    extra = _rotating(upstream, rate_limit_status=[403], rate_limit_cooldown="1h")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            await c.get("https://crt.sh/?q=r1&output=json&forbid_from=127.0.0.1")
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):  # same database, new process state
+            assert set((await app.service.stats())["resting"].get("crt.sh", {})) == {"lo0"}
+            await c.get("https://crt.sh/?q=r2&output=json")
+            assert "127.0.0.1" not in upstream.addresses("q=r2")  # lo0 still rests
 
     run(t())
 
