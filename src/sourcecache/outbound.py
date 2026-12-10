@@ -237,7 +237,9 @@ class OutboundPool:
                 def rank(i: OutIface) -> tuple:
                     st = self._st(host, i)
                     wait = max(0.0, st.last_start + limits.interval - now)
-                    return (st.inflight / i.weight, wait, st.last_start)
+                    # Last: overall use, so a host's first requests (all interfaces equal for it)
+                    # go to the least-used interfaces instead of always the first one listed.
+                    return (st.inflight / i.weight, wait, st.last_start, i.requests / i.weight)
 
                 best = min(free, key=rank)
                 st = self._st(host, best)

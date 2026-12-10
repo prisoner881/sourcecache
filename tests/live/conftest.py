@@ -58,14 +58,16 @@ class Live:
             "listen": {"proxy": f"127.0.0.1:{self.proxy_port}", "admin": f"127.0.0.1:{self.admin_port}"},
             "ca": {"cert": "ca.pem", "key": "ca.key"},
             "database": {"path": "cache.sqlite"},
-            "outbound": {"interfaces": configured_interfaces(), "public_ip_check": {"url": None}},
+            # with configured interfaces, check at start that each has its own public IP
+            "outbound": {"interfaces": configured_interfaces()} if configured_interfaces()
+                        else {"public_ip_check": {"url": None}},
             "whois": {"listeners": [{"listen": f"127.0.0.1:{self.whois_port}",
                                      "server": "whois.verisign-grs.com"}]},
             "sources": sources,
         }, base_dir=tmp)
         self.loop = asyncio.new_event_loop()
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
-        self.app = App(self.config, check_public_ips=False)
+        self.app = App(self.config, check_public_ips=bool(self.config.interfaces))
 
     def call(self, coro, timeout=60):
         return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)

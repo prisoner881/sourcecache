@@ -2,6 +2,14 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.2.1 — 2026-12-09
+
+First run across five VLAN subinterfaces (193-197, each NATed to its own public IP).
+
+- **Fix (load balancing):** when several interfaces were equally free for a host, the first one listed always won. A host's first request therefore always left through the same interface, and with few requests per host the last interfaces carried little or nothing. Ties now go to the least-used interface overall.
+- **Fix:** a redirect from a specific page to the same site's home page is no longer cached. dnshistory.org answers some clients this way instead of with data; it was kept for the source's 7-day TTL.
+- Live tests: with interfaces configured, the test instance checks each interface's public IP at start and that a burst of requests to one host uses every interface.
+
 ## 0.2.0 — 2026-12-09
 
 - **`sourcecache import-domainfinder PATH [--dry-run]`** seeds the cache from domainfinder's own cache file. Each HTTP answer goes through the checks a live fetch would: source validation, no credentials in the URL, the source's TTL counted from when domainfinder fetched it, and the TTL floor. Expired answers and answers older than what the cache holds are skipped. On the owner's PC this imports about 24,000 answers (mostly RDAP) from 616,000 entries. WHOIS answers are not imported: one of domainfinder's WHOIS paths keeps only the first read of a reply, so a stored reply may be truncated.

@@ -256,7 +256,7 @@ class CacheService:
     async def _maybe_store(self, source: Source, key: bytes, req: ClientRequest, r: UpstreamResponse) -> None:
         mm = self.m(source.name)
         hmap = r.header_map()
-        verdict = validate.check(source, r.status, hmap, r.body)
+        verdict = validate.check(source, r.status, hmap, r.body, req.host, req.path)
         if not verdict.store:
             mm.not_stored[verdict.reason.split(" (")[0]] += 1
             return

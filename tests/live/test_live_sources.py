@@ -81,6 +81,14 @@ def test_fragile_source_is_cached_or_its_refusal_is_not(live, url, source):
             pytest.skip(f"{source}: upstream answered 200 with an error message ({refused}); not cached")
         assert r2.headers.get("x-source-cache") == f"HIT; source={source}", r2.headers.get("x-source-cache")
         return
+    if 300 <= r1.status_code < 400:
+        r2 = get(live, url, tries=1)
+        refused = live.stats()["sources"][source]["not_stored"]
+        if state(r2) == "HIT":
+            assert not any("home page" in k for k in refused)
+            return  # a real redirect, cached like an answer
+        assert any("home page" in k for k in refused), (r1.headers.get("location"), refused)
+        pytest.skip(f"{source}: redirected to its home page ({r1.headers.get('location')}); not cached")
     before = live.stats()["sources"].get(source, {})
     r2 = get(live, url, tries=1)
     assert state(r2) != "HIT", f"{source}: a {r1.status_code} answer was served from the cache"
@@ -174,3 +182,18 @@ def test_concurrent_identical_requests_share_one_fetch(live):
     after = live.stats()["sources"]["doh"]
     assert after["upstream"] - before["upstream"] == 1, (before, after)
     assert sorted(state(r) for r in rs).count("MISS") == 1, [state(r) for r in rs]
+
+
+def test_requests_to_one_host_spread_over_every_interface(live):
+    """Load balancing: a burst of distinct queries to one host uses every configured interface."""
+    ifaces = [i.name for i in live.config.interfaces]
+    if len(ifaces) < 2:
+        pytest.skip("one outbound interface: nothing to balance")
+    before = {i["name"]: i["requests"] for i in live.stats()["interfaces"]}
+    tag = time.time_ns()
+    for n in range(3 * len(ifaces)):
+        r = live.client.get(f"https://dns.google/resolve?name=lb{n}-{tag}.example.com&type=A")
+        assert r.status_code == 200, r.text[:200]
+    after = {i["name"]: i["requests"] for i in live.stats()["interfaces"]}
+    used = {name: after[name] - before.get(name, 0) for name in ifaces}
+    assert all(n >= 2 for n in used.values()), used

@@ -120,6 +120,22 @@ def test_html_404_from_a_json_source_is_not_a_negative_answer():
     assert validate.check(anyv, 404, {"content-type": "text/html"}, html).store
 
 
+def test_redirect_to_the_home_page_is_not_cached():
+    src = next(s for s in config.parse({}).sources if s.name == "dnshistory")
+    chk = lambda loc, host="dnshistory.org", path="/subdomains/1/example.com": validate.check(
+        src, 301, {"location": loc}, b"", host, path)
+    assert not chk("https://dnshistory.org/").store
+    assert not chk("/").store
+    assert not chk("https://DNSHistory.org").store
+    assert chk("https://dnshistory.org/subdomains/1/example.com/").store  # trailing-slash fix-up
+    assert chk("https://www.dnshistory.org/").store                     # another host: a real redirect
+    assert chk("/?page=2").store
+    assert chk("https://dnshistory.org/", path="/").store               # asked for the root anyway
+    rdap = next(s for s in config.parse({}).sources if s.name == "rdap_domain")
+    assert validate.check(rdap, 302, {"location": "https://rdap.verisign.com/com/v1/domain/x.com"}, b"",
+                          "rdap.org", "/domain/x.com").store
+
+
 def test_crtsh_validation_accepts_certificates_and_refuses_html():
     crtsh = next(s for s in config.parse({}).sources if s.name == "crtsh")
     ok = lambda ctype, body, status=200: validate.check(crtsh, status, {"content-type": ctype}, body).store
@@ -365,6 +381,17 @@ def test_weights():
         held = [await pool.acquire("h", Limits(10, 0), set()) for _ in range(8)]
         names = [i.name for i in held]
         assert names.count("if0") == 6 and names.count("if1") == 2
+
+    asyncio.run(run())
+
+
+def test_first_requests_to_new_hosts_spread_across_interfaces():
+    async def run():
+        pool = _pool(5)
+        for n in range(10):  # ten hosts, one request each
+            iface = await pool.acquire(f"host{n}", Limits(10, 0), set())
+            await pool.release(f"host{n}", iface)
+        assert [i.requests for i in pool.ifaces] == [2, 2, 2, 2, 2]
 
     asyncio.run(run())
 

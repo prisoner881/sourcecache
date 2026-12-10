@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from . import ttl as ttlmod
 from .config import Source
@@ -61,13 +62,27 @@ def _looks_like_html(headers: dict[str, str], body: bytes) -> bool:
     return start.startswith((b"<!doctype html", b"<html"))
 
 
-def check(source: Source, status: int, headers: dict[str, str], body: bytes) -> Verdict:
-    """Decide whether an upstream answer may be stored. ``headers`` keys are lower case."""
+def _redirects_to_home_page(location: str, host: str | None, path: str | None) -> bool:
+    """A redirect from a specific page to the same site's root: a soft refusal or "nothing here"
+    (dnshistory.org answers blocked clients this way), not an answer worth keeping."""
+    if host is None or path is None or path.strip("/") == "":
+        return False
+    loc = urlsplit(location.strip())
+    same_site = not loc.netloc or (loc.hostname or "").lower().rstrip(".") == host.lower().rstrip(".")
+    return same_site and loc.path.strip("/") == "" and not loc.query
+
+
+def check(source: Source, status: int, headers: dict[str, str], body: bytes,
+          host: str | None = None, path: str | None = None) -> Verdict:
+    """Decide whether an upstream answer may be stored. ``headers`` keys are lower case.
+    ``host`` and ``path`` are the request's, when known."""
     if status not in source.cache_status:
         return Verdict(False, reason=f"status {status} is not cached")
     if 300 <= status < 400:
         if "location" not in headers:
             return Verdict(False, reason=f"redirect {status} without Location")
+        if _redirects_to_home_page(headers["location"], host, path):
+            return Verdict(False, reason=f"redirect {status} to the site's home page")
         return Verdict(True)
     if status in source.negative_status:
         # A JSON or RDAP API answers "not found" in its own format. An HTML page

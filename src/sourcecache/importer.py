@@ -82,7 +82,7 @@ async def import_domainfinder(path: str | Path, config: Config, store: Store, *,
             except (LookupError, UnicodeEncodeError):
                 skipped["body not representable in its charset"] += 1
                 continue
-            verdict = validate.check(source, status, hmap, body)
+            verdict = validate.check(source, status, hmap, body, host, path_)
             if not verdict.store:
                 skipped[f"not cacheable: {verdict.reason.split(' (')[0]}"] += 1
                 continue
