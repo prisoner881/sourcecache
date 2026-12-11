@@ -243,6 +243,7 @@ class CrtshDatabase:
             conn, result = await self._query(iface, sql, params)
         except Exception as e:  # noqa: BLE001 - any failure: the web API answers instead
             conn = getattr(e, "conn", None)
+            what = f"{type(e).__name__}: {e}".strip(": ")  # some errors (a timeout) have no message
             fatal = not isinstance(e, PgError) or e.fatal
             if isinstance(e, PgError) and "max_client_conn" in str(e) and len(tried) < 2:
                 # crt.sh's connection pooler is full for everyone right now; one more try, elsewhere
@@ -267,8 +268,8 @@ class CrtshDatabase:
             else:
                 why = "cannot connect"
                 self.pool.refused(POOL_HOST, iface, 60.0, kind="connect_error", retry_from="default",
-                                  detail=str(e), source="crtsh")  # not from this interface for a minute
-            log.info("crt.sh database via %s: %s: %s; asking the web API", iface.name, why, str(e).splitlines()[0][:160])
+                                  detail=what, source="crtsh")  # not from this interface for a minute
+            log.info("crt.sh database via %s: %s: %s; asking the web API", iface.name, why, " ".join(what.split())[:160])
             self._fallback(why)
             return None
         finally:

@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.6.4 — 2026-12-10
+
+- **Fix:** when crt.sh's database accepted a connection but never replied, the request was dropped instead of going to the web API: the timeout has no message, and logging it raised an error. Any unexpected error in the database route now falls back to the web API.
+- An unexpected error inside sourcecache is answered with a 500 (`X-Source-Cache: ERROR`) and logged, instead of closing the tool's connection.
+
 ## 0.6.3 — 2026-12-10
 
 Fixes to host-wide rests:

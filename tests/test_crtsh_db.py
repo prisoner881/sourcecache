@@ -92,7 +92,7 @@ class FakePg:
     """Speaks enough of the PostgreSQL protocol: trust login, Parse/Bind/Describe/Execute/Sync."""
 
     def __init__(self, mode="ok"):
-        self.mode = mode  # ok | error | close
+        self.mode = mode  # ok | error | close | silent
         self.queries: list[tuple[str, list[str]]] = []
         self.port = free_port()
         self.loop = asyncio.new_event_loop()
@@ -117,6 +117,10 @@ class FakePg:
         n = struct.unpack("!i", await reader.readexactly(4))[0]
         await reader.readexactly(n - 4)
         if self.mode == "close":
+            writer.close()
+            return
+        if self.mode == "silent":  # accepts the connection and never replies
+            await asyncio.sleep(30)
             writer.close()
             return
         writer.write(self.msg(b"R", struct.pack("!i", 0)) + self.msg(b"S", b"server_version\x0016\x00")
@@ -237,5 +241,51 @@ def test_untranslatable_queries_go_to_the_web_api(tmp_path, upstream):
         async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
             await c.get("https://crt.sh/?q=example.com&output=json&match=LIKE")
             assert upstream.count() == 1 and pg.queries == []
+
+    run(t())
+
+
+def test_a_database_that_never_replies_falls_back_to_the_web_api(tmp_path, upstream, monkeypatch):
+    """The timeout has no message: logging it must not break the fallback."""
+    monkeypatch.setattr(crtsh_db, "CONNECT_TIMEOUT", 0.3)
+    pg = FakePg(mode="silent")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=example.com&output=json")
+            assert r.status_code == 200 and "x-crtsh-route" not in r.headers
+            assert upstream.count() == 1
+            await app.pool.flush_refusals()
+            (event,) = await app.store.refusals(0)
+            assert event["kind"] == "connect_error" and "TimeoutError" in event["detail"]
+
+    run(t())
+
+
+def test_an_unexpected_database_error_falls_back_to_the_web_api(tmp_path, upstream):
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            async def broken(*a):
+                raise KeyError("surprise")
+            app.service.crtsh.fetch = broken
+            r = await c.get("https://crt.sh/?q=example.com&output=json")
+            assert r.status_code == 200 and upstream.count() == 1
+
+    run(t())
+
+
+def test_an_unexpected_error_is_answered_not_hung_up_on(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            async def broken(*a, **k):
+                raise KeyError("surprise")
+            good, app.pool.request = app.pool.request, broken
+            for url in ("https://crt.sh/?q=x&output=json", "https://crt.sh/?q=x&apikey=k"):  # cached, not cacheable
+                r = await c.get(url)
+                assert r.status_code == 500 and r.headers["x-source-cache"] == "ERROR"
+            app.pool.request = good
+            assert (await c.get("https://crt.sh/?q=x&output=json")).status_code == 200  # nothing stuck
 
     run(t())

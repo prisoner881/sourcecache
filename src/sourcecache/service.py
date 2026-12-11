@@ -221,6 +221,13 @@ class CacheService:
         return None
 
     async def handle(self, req: ClientRequest) -> Answer:
+        try:
+            return await self._handle(req)
+        except Exception as e:  # noqa: BLE001 - a bug here must not look like a dead connection to the tool
+            log.exception("%s %s failed", req.method, req.host)
+            return _error(UpstreamError(f"internal error ({type(e).__name__})", 500))
+
+    async def _handle(self, req: ClientRequest) -> Answer:
         req.host = req.host.lower().rstrip(".")
         source = self.config.source_for(req.host, req.path)
         limits = self.config.limits_for(source, req.host)
@@ -266,7 +273,11 @@ class CacheService:
         if source.crtsh_database and req.method == "GET":
             sql = crtsh_translate(req.path, req.query)
             if sql is not None:
-                db = await self.crtsh.fetch(*sql)
+                try:
+                    db = await self.crtsh.fetch(*sql)
+                except Exception:  # noqa: BLE001 - whatever went wrong, the web API can still answer
+                    log.exception("crt.sh database route failed; asking the web API")
+                    db = None
                 if db is not None:
                     mm.database += 1
                     await self._maybe_store(source, key, req, db)
