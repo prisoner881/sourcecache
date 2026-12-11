@@ -2,6 +2,15 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.6.3 — 2026-12-10
+
+Fixes to host-wide rests:
+
+- A host that answers again starts over at `outbound.host_backoff` in later processes too. The reset was only in memory, so the next process went on doubling.
+- The doubling count is remembered past a full-day rest. It looked back 24 hours, so a host resting a day fell back to 30 minutes.
+- Requests refused at the same time double the rest once, not once each.
+- "Not found" (404/410, unless it is an HTML page) counts as an answer.
+
 ## 0.6.2 — 2026-12-10
 
 - Rotation stats count only real answers as `rescued` / `rescued_later` (a 2xx, or a redirect somewhere other than the home page), and only those end a host's run of host-wide rests. dnshistory's hiatus redirects were being counted as rescues.

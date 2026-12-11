@@ -40,8 +40,11 @@ class App:
         self.pool = OutboundPool(c)
         await self.pool.start(check_public_ips=self.check_public_ips)
         self.pool.sink = self.store.record_refusal
-        # host-wide rests double while a host keeps refusing; a quiet day starts it over
-        self.pool.host_streak.update(await self.store.host_streaks(time.time() - 86400))
+        # host-wide rests double while a host keeps refusing; an answer or a quiet spell starts it over
+        # (looking back past the longest rest, or a host resting a full day would start over)
+        lookback = 2 * max(c.host_backoff_max, 86400.0)
+        self.pool.host_streak.update(await self.store.host_streaks(time.time() - lookback))
+        self.pool.answered_sink = self.store.host_answered
         n = self.pool.restore_availability(await self.store.availability())
         if n:
             log.info("%d host/interface pair(s) still unavailable from earlier refusals; resting them", n)

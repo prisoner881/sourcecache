@@ -135,6 +135,7 @@ def test_host_backoff_doubles_survives_restarts_and_resets_on_success(tmp_path, 
     def clear(app):  # let the host be asked again without waiting
         for st in app.pool._state.values():
             st.rest_until = 0.0
+        app.pool.host_rest_until.clear()
 
     async def t():
         async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
@@ -169,3 +170,62 @@ def test_backoff_is_capped(tmp_path, upstream):
             assert all(v <= 3600 for v in (await app.service.stats())["resting"]["crt.sh"].values())
 
     run(t())
+
+
+def _awake(app):
+    for st in app.pool._state.values():
+        st.rest_until = 0.0
+    getattr(app.pool, "host_rest_until", {}).clear()
+
+
+def test_an_answer_ends_the_doubling_for_the_next_process_too(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            await c.get(f"https://crt.sh/?q=e1&output=json&{ALL3}")
+            assert app.pool.host_streak["crt.sh"] == 1
+            _awake(app)
+            assert (await c.get("https://crt.sh/?q=fine&output=json")).status_code == 200
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            assert "crt.sh" not in app.pool.host_streak
+            assert any(e["kind"] == "host_backoff" for e in await app.store.refusals(0))  # history kept
+
+    run(t())
+
+
+def test_doubling_is_remembered_past_a_full_day_rest(tmp_path, upstream):
+    extra = _backoff_cfg(upstream)
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            at = time.time() - 86400 - 60  # the rest began just over a day ago and has ended
+            await app.store.record_refusal(dict(at=at, host="crt.sh", interface="*", kind="host_backoff", status=7,
+                                                retry_at=at + 86400, retry_from="host backoff x7"))
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            assert app.pool.host_streak["crt.sh"] == 7
+
+    run(t())
+
+
+def test_requests_refused_together_double_the_rest_once(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            await asyncio.gather(*(c.get(f"https://crt.sh/?q=t{n}&slow=0.3&output=json&{ALL3}") for n in range(3)))
+            assert app.pool.host_streak["crt.sh"] == 1
+            hb = [e for e in (await _rows(app))[0] if e["kind"] == "host_backoff"]
+            assert len(hb) == 1
+
+    run(t())
+
+
+def test_not_found_is_an_answer_but_an_html_error_page_is_not():
+    from sourcecache.outbound import UpstreamResponse, _is_answer
+
+    def answer(status, ctype):
+        return _is_answer(UpstreamResponse(status, "", [("Content-Type", ctype)], b"", "", "h"), "https://h/x")
+    assert answer(404, "application/rdap+json") and answer(410, "")
+    assert not answer(404, "text/html; charset=utf-8")
+    assert not answer(403, "application/json") and not answer(500, "application/json")

@@ -155,6 +155,8 @@ class OutboundPool:
         # every refusal goes to the cache database (rate_limit_event, availability) through this
         self.sink = None  # async callable(event dict); set by the app
         self.host_streak: dict[str, int] = {}  # host-wide rests in a row, per host (restored from the database)
+        self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
+        self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
 
     # -- start-up ----------------------------------------------------------------------
@@ -397,7 +399,7 @@ class OutboundPool:
                 last_429 = resp
                 continue
             if _is_answer(resp, url):
-                self.host_streak.pop(host, None)  # it answers: the next host-wide rest starts short again
+                self.end_host_streak(host)  # it answers: the next host-wide rest starts short again
                 if last_429 is not None or last_error is not None:
                     rot["rescued"] += 1
                     log.info("%s answered via %s after %d refusal(s) elsewhere", host, iface.name, len(tried) - 1)
@@ -468,11 +470,16 @@ class OutboundPool:
             await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
 
     def back_off_host(self, host: str, source: str | None = None) -> float:
-        """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time."""
+        """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time.
+        Requests that were refused together count once."""
+        left = self.host_rest_until.get(host, 0.0) - time.monotonic()
+        if left > 0:
+            return left
         streak = self.host_streak.get(host, 0) + 1
         self.host_streak[host] = streak
         wait = min(self.config.host_backoff * 2 ** (streak - 1), self.config.host_backoff_max)
         now_m = time.monotonic()
+        self.host_rest_until[host] = now_m + wait
         for i in self.ifaces:
             st = self._st(host, i)
             st.rest_until = max(st.rest_until, now_m + wait)
@@ -488,6 +495,21 @@ class OutboundPool:
             task.add_done_callback(self._sink_tasks.discard)
         return wait
 
+    def end_host_streak(self, host: str) -> None:
+        """The host answered: forget its run of host-wide rests, here and for later processes."""
+        if self.host_streak.pop(host, None) is None or self.answered_sink is None:
+            return
+
+        async def emit() -> None:
+            try:
+                await self.answered_sink(host)
+            except Exception:  # noqa: BLE001 - recording must never break a request
+                log.exception("could not record that %s answered", host)
+
+        task = asyncio.get_running_loop().create_task(emit())
+        self._sink_tasks.add(task)
+        task.add_done_callback(self._sink_tasks.discard)
+
     def restore_availability(self, rows: list[dict]) -> int:
         """Rest interfaces until the times the database expects hosts to accept them again."""
         now_m, now_w = time.monotonic(), time.time()
@@ -497,6 +519,7 @@ class OutboundPool:
                 continue
             if row["interface"] == "*":  # a host-wide rest: every interface
                 targets = list(self.ifaces)
+                self.host_rest_until[row["host"]] = now_m + row["available_at"] - now_w
             else:
                 iface = next((i for i in self.ifaces if self.public_ip(i) and self.public_ip(i) == row["ip_key"]), None)
                 if iface is None:  # public IP unknown here (no check): the interface it was recorded on
@@ -527,10 +550,13 @@ class OutboundPool:
 
 
 def _is_answer(resp: UpstreamResponse, url: str) -> bool:
-    """A real answer, for the rotation counts: a 2xx, or a redirect somewhere other than the home page
-    (dnshistory on hiatus sends every page to its home page: not an answer)."""
+    """A real answer, for the rotation counts: a 2xx, "not found" (404/410, unless it is an HTML error
+    page), or a redirect somewhere other than the home page (dnshistory on hiatus sends every page
+    to its home page: not an answer)."""
     if 200 <= resp.status < 300:
         return True
+    if resp.status in (404, 410):
+        return "html" not in (resp.header("content-type") or "").lower()
     if 300 <= resp.status < 400:
         from .validate import redirects_to_home_page
         p = urlsplit(url)

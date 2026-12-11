@@ -124,6 +124,7 @@ class Store(Protocol):
     async def availability(self, now: float | None = None) -> list[dict]: ...
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]: ...
     async def host_streaks(self, since: float) -> dict[str, int]: ...
+    async def host_answered(self, host: str) -> None: ...
     async def close(self) -> None: ...
 
 
@@ -316,13 +317,24 @@ class SQLiteStore:
         return await self._run(q)
 
     async def host_streaks(self, since: float) -> dict[str, int]:
-        """Per host, the latest host-wide rest's place in its run (kept in the event's status)."""
+        """Per host, the latest host-wide rest's place in its run (kept in the event's status);
+        hosts that have answered since are left out."""
         def q() -> dict[str, int]:
-            rows = self._conn().execute(
-                "SELECT host, status FROM rate_limit_event WHERE kind = 'host_backoff' AND at >= ? ORDER BY at",
-                (since,)).fetchall()
-            return {h: int(s or 1) for h, s in rows}
+            db = self._conn()
+            rows = db.execute("SELECT host, status, at FROM rate_limit_event"
+                              " WHERE kind = 'host_backoff' AND at >= ? ORDER BY at", (since,)).fetchall()
+            answered = {name[len("answered:"):]: float(v) for name, v in db.execute(
+                "SELECT name, value FROM meta WHERE name LIKE 'answered:%'")}
+            return {h: int(s or 1) for h, s, at in rows if at > answered.get(h, 0.0)}
         return await self._run(q)
+
+    async def host_answered(self, host: str) -> None:
+        """The host answered: its run of host-wide rests is over (the events stay as history)."""
+        def w() -> None:
+            self._conn().execute("INSERT INTO meta (name, value) VALUES (?, ?)"
+                                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                                 (f"answered:{host}", repr(time.time())))
+        await self._run(w)
 
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]:
         cols = ("at", "source", "host", "interface", "public_ip", "kind", "status", "detail", "retry_at", "retry_from")
