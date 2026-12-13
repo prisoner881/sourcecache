@@ -106,6 +106,11 @@ class OutIface:
     errors: int = 0
     rate_limited: int = 0
     observed_public_ip: str | None = None
+    follow: bool = False  # the address is looked up by name (DHCP): re-read it, it can change or vanish
+
+    @property
+    def up(self) -> bool:
+        return not self.follow or self.address is not None
 
     def socket_options(self) -> list[tuple[int, int, bytes]]:
         if self.bind_device and hasattr(socket, "SO_BINDTODEVICE"):
@@ -115,6 +120,15 @@ class OutIface:
 
 UNCHECKED = "not checked: "  # prefix of problems that mean "could not ask", not "misconfigured"
 PUBLIC_IP_TRIES = 3
+ADDRESS_WAIT = 15.0  # no interface has an address (DHCP renumbering them all): wait this long for one
+
+
+def interface_exists(name: str) -> bool:
+    try:
+        socket.if_nametoindex(name)
+        return True
+    except OSError:
+        return False
 
 
 def interface_ipv4(name: str) -> str | None:
@@ -158,15 +172,44 @@ class OutboundPool:
         self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
+        self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
 
     # -- start-up ----------------------------------------------------------------------
     def _resolve(self, iface: Interface) -> OutIface:
         address = iface.address
-        if address is None:
+        follow = address is None
+        if follow:
             address = interface_ipv4(iface.name)
             if address is None:
-                raise ValueError(f"interface {iface.name}: no IPv4 address found; set 'address' in the configuration")
-        return OutIface(iface.name, address, iface.bind_device, iface.weight, iface.public_ip)
+                if not interface_exists(iface.name):
+                    raise ValueError(f"interface {iface.name}: no such interface; check its name, or set 'address'")
+                log.warning("interface %s has no IPv4 address yet; not used until it has one", iface.name)
+        return OutIface(iface.name, address, iface.bind_device, iface.weight, iface.public_ip, follow=follow)
+
+    def refresh_addresses(self) -> None:
+        """Re-read the addresses of interfaces given by name: DHCP can change them at any time, and
+        nothing can be sent from an address the interface no longer has."""
+        for i in self.ifaces:
+            if not i.follow:
+                continue
+            address = interface_ipv4(i.name)
+            if address == i.address:
+                continue
+            old, i.address = i.address, address
+            if address is None:
+                log.warning("interface %s lost its address %s; not used until it has one", i.name, old)
+                continue
+            if i.client is not None:
+                self._retired.append((i.client, time.monotonic()))  # requests under way may still finish
+            i.client = self._client(i)
+            log.info("interface %s: address %s -> %s", i.name, old or "none", address)
+
+    async def _close_retired(self, older_than: float) -> None:
+        limit = time.monotonic() - older_than
+        done = [c for c, since in self._retired if since <= limit]
+        self._retired = [(c, since) for c, since in self._retired if since > limit]
+        for c in done:
+            await c.aclose()
 
     def _client(self, iface: OutIface) -> httpx.AsyncClient:
         c = self.config
@@ -184,8 +227,10 @@ class OutboundPool:
         else:
             self.ifaces = [OutIface("default", None, False, 1, None)]
         for i in self.ifaces:
-            i.client = self._client(i)
-        log.info("outbound interfaces: %s", ", ".join(f"{i.name}={i.address or 'default route'}" for i in self.ifaces))
+            if i.up:
+                i.client = self._client(i)
+        log.info("outbound interfaces: %s", ", ".join(
+            f"{i.name}={i.address or ('no address' if i.follow else 'default route')}" for i in self.ifaces))
         if check_public_ips and self.config.interfaces and self.config.public_ip_check_url:
             problems = await self.check_public_ips()
             unknown = [p for p in problems if p.startswith(UNCHECKED)]
@@ -205,6 +250,9 @@ class OutboundPool:
 
         async def one(i: OutIface) -> None:
             why = ""
+            if not i.up:
+                problems.append(f"{UNCHECKED}{i.name}: no IPv4 address")
+                return
             for attempt in range(PUBLIC_IP_TRIES):  # an echo service hiccup must not keep sourcecache down
                 if attempt:
                     await asyncio.sleep(2 * attempt)
@@ -233,6 +281,7 @@ class OutboundPool:
         return problems
 
     async def close(self) -> None:
+        await self._close_retired(0.0)
         for i in self.ifaces:
             if i.client is not None:
                 await i.client.aclose()
@@ -254,9 +303,18 @@ class OutboundPool:
     async def acquire(self, host: str, limits: Limits, tried: set[str]) -> OutIface:
         """Wait for an interface that may send to ``host`` now, and claim a slot on it."""
         cond = self._condition(host)
+        give_up = time.monotonic() + ADDRESS_WAIT
         while True:
+            self.refresh_addresses()
+            if self._retired:
+                await self._close_retired(2 * self.config.read_timeout)
             now = time.monotonic()
-            cands = [i for i in self.ifaces if i.name not in tried]
+            if not any(i.up for i in self.ifaces):
+                if now >= give_up:
+                    raise UpstreamError(f"{host}: no outbound interface has an address")
+                await asyncio.sleep(0.25)
+                continue
+            cands = [i for i in self.ifaces if i.up and i.name not in tried]
             if not cands:
                 raise AllInterfacesResting(0.0)
             awake = [i for i in cands if self._st(host, i).rest_until <= now]
@@ -361,9 +419,14 @@ class OutboundPool:
                     return last_429
                 raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
             tried.add(iface.name)
+            address = iface.address
             try:
                 resp = await self._send(iface, method, url, headers, body, host)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                self.refresh_addresses()
+                if iface.address != address:  # our address changed under the request: not the host's doing
+                    tried.discard(iface.name)
+                    continue
                 iface.errors += 1
                 last_error = e
                 self.refused(host, iface, CONNECT_FAILURE_COOLDOWN, kind="connect_error", retry_from="default",

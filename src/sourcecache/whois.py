@@ -19,7 +19,7 @@ import logging
 import re
 import time
 
-from . import keys, retry as retry_time
+from . import httpio, keys, retry as retry_time
 from .config import Config, WhoisListener
 from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
 from .service import CacheService
@@ -71,10 +71,7 @@ class WhoisServer:
             log.info("WHOIS listener %s:%d -> %s", host, port, li.server)
 
     async def close(self) -> None:
-        for s in self.servers:
-            s.close()
-        for s in self.servers:
-            await s.wait_closed()
+        await httpio.stop_servers(self.servers)
 
     async def _client(self, li: WhoisListener, reader, writer) -> None:
         try:

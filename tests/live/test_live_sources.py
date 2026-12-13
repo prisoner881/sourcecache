@@ -203,14 +203,20 @@ def test_requests_to_one_host_spread_over_every_interface(live):
     ifaces = [i.name for i in live.config.interfaces]
     if len(ifaces) < 2:
         pytest.skip("one outbound interface: nothing to balance")
-    before = {i["name"]: i["requests"] for i in live.stats()["interfaces"]}
+    start = {i["name"]: i for i in live.stats()["interfaces"]}
+    before = {name: i["requests"] for name, i in start.items()}
     tag = time.time_ns()
     for n in range(3 * len(ifaces)):
         r = live.client.get(f"https://dns.google/resolve?name=lb{n}-{tag}.example.com&type=A")
         assert r.status_code == 200, r.text[:200]
-    after = {i["name"]: i["requests"] for i in live.stats()["interfaces"]}
+    end = {i["name"]: i for i in live.stats()["interfaces"]}
+    after = {name: i["requests"] for name, i in end.items()}
     used = {name: after[name] - before.get(name, 0) for name in ifaces}
-    assert all(n >= 2 for n in used.values()), used
+    # an interface whose connection failed rests for the host, as it should: not used again here
+    failed = {name for name in ifaces if end[name]["errors"] > start[name]["errors"]}
+    assert len(failed) <= max(1, len(ifaces) // 10), failed
+    low = {name: n for name, n in used.items() if n < 2 and name not in failed}
+    assert not low, low
 
 
 # -- crt.sh: database first, web API as fallback --------------------------------------

@@ -5,6 +5,7 @@ interfaces; the fake upstreams record which address each request came from.
 """
 
 import json
+import random
 import socket
 import socketserver
 import threading
@@ -19,9 +20,16 @@ import pytest
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """Below the range the system hands to outgoing connections (32768 up), so that one of the
+    tests' own connections cannot take the port before the server under test binds it."""
+    while True:
+        port = random.randint(20000, 32000)
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
 
 
 class Upstream:

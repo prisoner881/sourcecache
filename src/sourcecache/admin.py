@@ -45,8 +45,7 @@ class AdminServer:
 
     async def close(self) -> None:
         if self.server:
-            self.server.close()
-            await self.server.wait_closed()
+            await httpio.stop_servers([self.server])
 
     def _authorized(self, head: httpio.RequestHead) -> bool:
         if not self.config.admin_token:

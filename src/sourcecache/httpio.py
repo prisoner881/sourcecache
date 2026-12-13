@@ -36,6 +36,27 @@ class RequestHead:
         return "close" not in conn
 
 
+STOP_GRACE = 5.0  # at shutdown, seconds for answers under way before connections are closed
+
+
+async def stop_servers(servers: list[asyncio.Server]) -> None:
+    """Stop listening, let answers under way finish for a moment, then close what is left: a tool's
+    idle keep-alive connection must not hold up the shutdown."""
+    for s in servers:
+        s.close()
+    waits = [asyncio.ensure_future(s.wait_closed()) for s in servers]
+    if not waits:
+        return
+    _, pending = await asyncio.wait(waits, timeout=STOP_GRACE)
+    if pending:
+        for s in servers:
+            if hasattr(s, "abort_clients"):  # Python 3.13+
+                s.abort_clients()
+        _, pending = await asyncio.wait(pending, timeout=2)
+    for w in pending:
+        w.cancel()
+
+
 async def read_head(reader: asyncio.StreamReader, timeout: float | None = 300) -> RequestHead | None:
     """The request line and headers, or None when the client closed the connection."""
     try:

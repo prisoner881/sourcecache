@@ -68,10 +68,7 @@ class ProxyServer:
             log.info("TLS listener on %s:%d (host from SNI / Host header)", host, port)
 
     async def close(self) -> None:
-        for s in self.servers:
-            s.close()
-        for s in self.servers:
-            await s.wait_closed()
+        await httpio.stop_servers(self.servers)
         await self._direct.aclose()
 
     # -- proxy listener ----------------------------------------------------------------

@@ -2,6 +2,13 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.6.5 — 2026-12-13
+
+- **Fix: interface addresses are followed.** For interfaces given by name, the address was read only at start, so a DHCP lease renewed with another address left a running server unable to send from that interface ("Cannot assign requested address"). Addresses are now re-read before each use; an interface without an address is skipped until it has one, and never falls back to the default route. If no interface has one, a request waits up to 15 seconds, then gets a 502.
+- An interface without an address no longer stops sourcecache from starting. One that does not exist still does.
+- **Fix:** stopping no longer waits (up to 5 minutes) for tools' idle connections to close: answers under way get 5 seconds.
+- Tests: one slow connection no longer fails the load-balancing live test; test servers use ports that outgoing connections cannot take.
+
 ## 0.6.4 — 2026-12-10
 
 - **Fix:** when crt.sh's database accepted a connection but never replied, the request was dropped instead of going to the web API: the timeout has no message, and logging it raised an error. Any unexpected error in the database route now falls back to the web API.

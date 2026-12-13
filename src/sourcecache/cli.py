@@ -75,7 +75,7 @@ def cmd_check_interfaces(args) -> int:
         try:
             problems = await pool.check_public_ips() if c.public_ip_check_url else ["no public_ip_check.url"]
             for i in pool.ifaces:
-                print(f"{i.name:16} {i.address or 'default route':18} -> {i.observed_public_ip or '?'}"
+                print(f"{i.name:16} {i.address or ('no address' if i.follow else 'default route'):18} -> {i.observed_public_ip or '?'}"
                       + (f" (expected {i.public_ip})" if i.public_ip else ""))
             for p in problems:
                 print("problem:", p)
