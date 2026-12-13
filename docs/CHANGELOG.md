@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.7.0 — 2026-12-13
+
+- **Learning what sources do.** Every upstream outcome is counted per host, public IP and 10-minute slot (`outcome` table, kept 30 days). From the counts, `sourcecache limits` and `/stats` (`learned`) say what each source seems to do: a rate limit per IP (with how many answers one IP got before it was refused, and how long until it answered again), a block, an outage, overload, flakiness, offline, or no limit seen, each with a confidence. It only reports; it does not steer requests.
+
 ## 0.6.5 — 2026-12-13
 
 - **Fix: interface addresses are followed.** For interfaces given by name, the address was read only at start, so a DHCP lease renewed with another address left a running server unable to send from that interface ("Cannot assign requested address"). Addresses are now re-read before each use; an interface without an address is skipped until it has one, and never falls back to the default route. If no interface has one, a request waits up to 15 seconds, then gets a 502.

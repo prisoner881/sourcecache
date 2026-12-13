@@ -140,6 +140,22 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 
 Every refusal an upstream sends (429, quota messages, per-IP blocks, WHOIS rate-limit replies, crt.sh's full connection pooler, connection failures) is stored in the cache database with the time, source, host, interface, public IP, the message and when that IP may ask again. That time is the one the source states (`Retry-After`, `X-RateLimit-Reset`, a JSON field, or text such as "try again in 15 minutes"), else the source's `rate_limit_cooldown`, else `outbound.default_cooldown`. The `availability` table holds, per host and public IP, when the host is expected to accept requests again; sourcecache reads it at start and does not send to a host from an IP before that time. A request tries at most `outbound.max_tries` interfaces (10) after refusals; a host that refuses every interface tried rests on all of them for `outbound.host_backoff` (30 min), doubling while it keeps refusing (up to `host_backoff_max`, 1 day). `sourcecache limits` shows both, in local time.
 
+## What sources seem to do
+
+Few sources state their limits, so sourcecache counts how every upstream request ended, per host, public IP and 10-minute slot, and estimates the rest. `sourcecache limits` (and `learned` in `/stats`) gives each host a verdict and a confidence:
+
+| Verdict | Seen as |
+|---|---|
+| Rate limit per IP | Refusals after a number of answers while other IPs still get answers; the estimated limit is the median count, and only quotas counted from their start are used |
+| Block | Every IP refused, none ever answered (or a limit all our IPs share) |
+| Outage | At least 3 failures (5xx, no connection, no answer) and no answer in the last 3 hours |
+| Offline | Every page redirects to the home page |
+| Overloaded | Often out of connections (crt.sh's database) |
+| Flaky | 1% or more of requests fail |
+| No limit seen | Answers, with the most one IP got in a day |
+
+These are estimates and do not steer requests. A daily quota's start is `rate_limit_reset_utc` where set, else a day before the refusal.
+
 ## crt.sh: database first, web API as fallback
 
 crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts on organisation searches). sourcecache answers the searches it can reproduce exactly from crt.sh's public PostgreSQL database instead, with the SQL crt.sh itself runs and the web API's exact JSON: `?q=<domain>&output=json` and `?O=<organisation>&output=json` (optionally with `exclude=expired`, `deduplicate=Y`), and certificate downloads `?d=<id>`. Everything else, and any request the database cannot answer, goes to the web API. Answers are cached under the same keys either way. Database connections leave through the outbound interfaces. `crtsh_database: false` on the `crtsh` source turns this off.

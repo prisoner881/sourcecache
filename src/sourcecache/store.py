@@ -74,6 +74,16 @@ CREATE TABLE IF NOT EXISTS availability (
     updated_at   REAL NOT NULL,
     PRIMARY KEY (host, ip_key)
 );
+
+-- how many requests ended how, per host, public IP and 10-minute slot (see learn.py)
+CREATE TABLE IF NOT EXISTS outcome (
+    host    TEXT NOT NULL,
+    ip_key  TEXT NOT NULL,
+    slot    INTEGER NOT NULL,      -- unix time the slot begins
+    what    TEXT NOT NULL,         -- ok | limit | blocked | full | server_error | network | home | other
+    n       INTEGER NOT NULL,
+    PRIMARY KEY (host, ip_key, slot, what)
+) WITHOUT ROWID;
 """
 
 COMPRESS_MIN = 1024
@@ -125,6 +135,8 @@ class Store(Protocol):
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]: ...
     async def host_streaks(self, since: float) -> dict[str, int]: ...
     async def host_answered(self, host: str) -> None: ...
+    async def add_outcomes(self, rows: list[tuple[str, str, int, str, int]]) -> None: ...
+    async def outcomes(self, since: float) -> tuple[list[tuple], float]: ...
     async def close(self) -> None: ...
 
 
@@ -225,6 +237,7 @@ class SQLiteStore:
                     break
             db.execute("DELETE FROM rate_limit_event WHERE at < ?", (now - EVENT_DAYS * 86400,))
             db.execute("DELETE FROM availability WHERE available_at < ?", (now - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM outcome WHERE slot < ?", (now - EVENT_DAYS * 86400,))
             if total:
                 db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 db.execute("PRAGMA incremental_vacuum")
@@ -335,6 +348,31 @@ class SQLiteStore:
                                  " ON CONFLICT(name) DO UPDATE SET value=excluded.value",
                                  (f"answered:{host}", repr(time.time())))
         await self._run(w)
+
+    async def add_outcomes(self, rows: list[tuple[str, str, int, str, int]]) -> None:
+        def w() -> None:
+            db = self._conn()
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT OR IGNORE INTO meta (name, value) VALUES ('outcomes_since', ?)",
+                           (repr(float(min(r[2] for r in rows))),))
+                db.executemany("INSERT INTO outcome (host, ip_key, slot, what, n) VALUES (?,?,?,?,?)"
+                               " ON CONFLICT(host, ip_key, slot, what) DO UPDATE SET n = n + excluded.n", rows)
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        if rows:
+            await self._run(w)
+
+    async def outcomes(self, since: float) -> tuple[list[tuple], float]:
+        """(rows (host, ip, slot, what, n), when counting began)."""
+        def q() -> tuple[list[tuple], float]:
+            db = self._conn()
+            began = db.execute("SELECT value FROM meta WHERE name = 'outcomes_since'").fetchone()
+            return (db.execute("SELECT host, ip_key, slot, what, n FROM outcome WHERE slot >= ?", (since,)).fetchall(),
+                    float(began[0]) if began else time.time())
+        return await self._run(q)
 
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]:
         cols = ("at", "source", "host", "interface", "public_ip", "kind", "status", "detail", "retry_at", "retry_from")

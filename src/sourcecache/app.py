@@ -65,6 +65,8 @@ class App:
             await self.service.stop()
         if self.pool is not None:
             await self.pool.flush_refusals()
+            if self.store is not None:
+                await self.store.add_outcomes(self.pool.take_outcomes())
             await self.pool.close()
         if self.store is not None:
             await self.store.close()

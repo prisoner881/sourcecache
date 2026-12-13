@@ -172,9 +172,17 @@ def cmd_limits(args) -> int:
         return _time.strftime("%Y-%m-%d %H:%M:%S %Z", _time.localtime(t))
 
     async def run(st):
-        return await st.availability(), await st.refusals(_time.time() - args.hours * 3600, limit=args.events)
+        return (await st.availability(), await st.refusals(_time.time() - args.hours * 3600, limit=args.events),
+                await learned(_config(args.config), st))
 
-    avail, events = _with_store(args, run)
+    from .service import learned
+    avail, events, sources = _with_store(args, run)
+    print("What each source seems to do (learned from its answers; an estimate):")
+    for host, v in sources.items():
+        print(f"  {host:28} {v['text']}  [confidence: {v['confidence']}; {v['requests']} requests]")
+    if not sources:
+        print("  (nothing counted yet)")
+    print()
     print("Unavailable now (host, public IP / interface, until, why):")
     for a in avail:
         print(f"  {a['host']:28} {a['ip_key']:18} {a['interface']:10} until {local(a['available_at'])}  {a['reason']}")

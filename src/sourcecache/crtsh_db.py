@@ -274,6 +274,7 @@ class CrtshDatabase:
             return None
         finally:
             await self.pool.release(POOL_HOST, iface)
+        self.pool.note(POOL_HOST, iface, "ok")
         self._park(iface, conn)
         self._failures = 0
         if kind == "cert":

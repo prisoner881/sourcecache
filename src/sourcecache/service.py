@@ -18,7 +18,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 
-from . import keys, ttl as ttlmod, validate
+from . import learn, keys, ttl as ttlmod, validate
 from .config import Config, Source
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
 from .outbound import OutboundPool, UpstreamError, UpstreamResponse
@@ -43,6 +43,14 @@ def seconds_until_utc(hour: int, minute: int, now: float | None = None) -> float
     if nxt <= now_dt:
         nxt += _dt.timedelta(days=1)
     return max(60.0, (nxt - now_dt).total_seconds())
+
+
+async def learned(config: Config, store: Store, days: float = 14) -> dict[str, dict]:
+    """What each host seems to do (learn.py), from the outcomes in the cache database."""
+    rows, began = await store.outcomes(time.time() - days * 86400)
+    resets = {h: s.rate_limit_reset_utc for h in {r[0] for r in rows}
+              for s in [config.source_for(h, "/")] if s and s.rate_limit_reset_utc}
+    return learn.learn(rows, began, resets)
 
 
 def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -153,6 +161,7 @@ class CacheService:
         while True:
             try:
                 await self.store.flush_hits()
+                await self.store.add_outcomes(self.pool.take_outcomes())
                 if time.monotonic() >= next_prune:
                     await self.prune()
                     next_prune = time.monotonic() + self.config.prune_interval
@@ -365,6 +374,7 @@ class CacheService:
             **self.pool.stats(),
             "unavailable": await self.store.availability(),
             "refusals_24h": await self._refusal_summary(time.time() - 86400),
+            "learned": await learned(self.config, self.store),
         }
 
     async def _refusal_summary(self, since: float) -> list[dict]:

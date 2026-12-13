@@ -150,6 +150,7 @@ class WhoisServer:
                                   detail=text[:200], source=SOURCE)
                 last_limited = reply
                 continue
+            self.pool.note(server, iface, "ok")
             negative = any(p.search(text) for p in self._nomatch)
             lifetime = min(self.config.whois_negative_ttl if negative else self.config.whois_ttl, self.config.max_ttl)
             now = time.time()

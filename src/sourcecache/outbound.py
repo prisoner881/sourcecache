@@ -32,7 +32,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from . import retry as retry_time
+from . import learn, retry as retry_time
 from .config import Config, Interface, Limits
 
 log = logging.getLogger(__name__)
@@ -172,6 +172,7 @@ class OutboundPool:
         self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
+        self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
 
     # -- start-up ----------------------------------------------------------------------
@@ -436,9 +437,11 @@ class OutboundPool:
                 continue
             except httpx.TimeoutException as e:
                 iface.errors += 1
+                self.note(host, iface, "network")
                 raise UpstreamError(f"{host}: no answer in time ({type(e).__name__})", 504) from e
             except httpx.HTTPError as e:
                 iface.errors += 1
+                self.note(host, iface, "network")
                 raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
             finally:
                 await self.release(host, iface)
@@ -461,7 +464,10 @@ class OutboundPool:
                 rot["refusals"] += 1
                 last_429 = resp
                 continue
-            if _is_answer(resp, url):
+            answer = _is_answer(resp, url)
+            self.note(host, iface, "ok" if answer else "server_error" if resp.status >= 500
+                      else "home" if 300 <= resp.status < 400 else "other")
+            if answer:
                 self.end_host_streak(host)  # it answers: the next host-wide rest starts short again
                 if last_429 is not None or last_error is not None:
                     rot["rescued"] += 1
@@ -504,10 +510,22 @@ class OutboundPool:
     def public_ip(self, iface: OutIface) -> str | None:
         return iface.observed_public_ip or iface.public_ip
 
+    def note(self, host: str, iface: OutIface, what: str) -> None:
+        """Count how a request ended (learn.py works out limits and outages from these)."""
+        now = int(time.time())
+        ip = self.public_ip(iface) or f"interface:{iface.name}"
+        self._outcomes[(host, ip, now - now % learn.SLOT, what)] += 1
+
+    def take_outcomes(self) -> list[tuple[str, str, int, str, int]]:
+        rows = [(*k, n) for k, n in self._outcomes.items()]
+        self._outcomes.clear()
+        return rows
+
     def refused(self, host: str, iface: OutIface, wait: float, *, kind: str, retry_from: str,
                 status: int | None = None, detail: str = "", source: str | None = None) -> None:
         """A refusal from ``host`` on ``iface``: rest that interface for ``wait`` seconds and record it
         (rate_limit_event, and the host's availability from that public IP)."""
+        self.note(host, iface, learn.KINDS.get(kind, "other"))
         if kind != "connect_error":
             iface.rate_limited += 1
             self._st(host, iface).rate_limited += 1
