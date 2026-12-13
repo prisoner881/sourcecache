@@ -390,10 +390,12 @@ class OutboundPool:
                                 iface.name, host)
 
     async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
-                      limits: Limits, rate_limited=None, source: str | None = None) -> UpstreamResponse:
+                      limits: Limits, rate_limited=None, source: str | None = None,
+                      not_found: tuple[int, ...] = ()) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
-        the request moves to the next one; only when all are resting is the last such answer returned."""
+        the request moves to the next one; only when all are resting is the last such answer returned.
+        ``not_found``: the statuses that are the source's way to say "no such thing" (an answer)."""
         host = (urlsplit(url).hostname or "").lower()
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
@@ -464,7 +466,7 @@ class OutboundPool:
                 rot["refusals"] += 1
                 last_429 = resp
                 continue
-            answer = _is_answer(resp, url)
+            answer = _is_answer(resp, url, not_found)
             self.note(host, iface, "ok" if answer else "server_error" if resp.status >= 500
                       else "home" if 300 <= resp.status < 400 else "other")
             if answer:
@@ -630,13 +632,13 @@ class OutboundPool:
         }
 
 
-def _is_answer(resp: UpstreamResponse, url: str) -> bool:
+def _is_answer(resp: UpstreamResponse, url: str, not_found: tuple[int, ...] = ()) -> bool:
     """A real answer, for the rotation counts: a 2xx, "not found" (404/410, unless it is an HTML error
     page), or a redirect somewhere other than the home page (dnshistory on hiatus sends every page
     to its home page: not an answer)."""
     if 200 <= resp.status < 300:
         return True
-    if resp.status in (404, 410):
+    if resp.status in (404, 410) or resp.status in not_found:
         return "html" not in (resp.header("content-type") or "").lower()
     if 300 <= resp.status < 400:
         from .validate import redirects_to_home_page

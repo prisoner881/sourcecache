@@ -102,7 +102,7 @@ def _judge(by_ip: dict, reset, recorded_since: float, now: float) -> dict:
         most = max(sum(n for d, n in _per_day(slots).items() if d == day) for slots in by_ip.values()
                    for day in _per_day(slots))
         return out | {"verdict": "healthy", "confidence": "good" if total["ok"] >= 20 else "low",
-                      "text": f"no limit seen, up to {most} answers a day to one IP"}
+                      "text": f"no limit seen, up to {most} answer{'s' if most != 1 else ''} a day to one IP"}
     return out | {"verdict": "unknown", "confidence": "low", "text": "too little to tell"}
 
 

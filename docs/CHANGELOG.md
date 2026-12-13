@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.7.1 — 2026-12-13
+
+- A source's own "not found" status (`negative_status`, such as Entra's 400 for an unknown tenant) counts as an answer when learning what sources do.
+
 ## 0.7.0 — 2026-12-13
 
 - **Learning what sources do.** Every upstream outcome is counted per host, public IP and 10-minute slot (`outcome` table, kept 30 days). From the counts, `sourcecache limits` and `/stats` (`learned`) say what each source seems to do: a rate limit per IP (with how many answers one IP got before it was refused, and how long until it answered again), a block, an outage, overload, flakiness, offline, or no limit seen, each with a confidence. It only reports; it does not steer requests.

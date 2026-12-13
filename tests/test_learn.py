@@ -88,3 +88,22 @@ def test_outcomes_are_counted_and_kept(tmp_path, upstream):
             assert (await app.service.stats())["learned"]["crt.sh"]["verdict"].startswith("limit")
 
     run(t())
+
+
+def test_a_sources_own_way_to_say_not_found_is_an_answer(tmp_path, upstream):
+    """Entra answers 400 for an unknown tenant."""
+    from sourcecache.outbound import UpstreamResponse, _is_answer
+    r = UpstreamResponse(400, "", [("Content-Type", "application/json")], b"{}", "", "h")
+    assert _is_answer(r, "https://h/x", (400,)) and not _is_answer(r, "https://h/x", (404, 410))
+
+    extra = {"sources": [{"name": "crtsh", "limits": FAST, "crtsh_database": False, "negative_status": [403]}],
+             "upstream_override": {"crt.sh": f"http://127.0.0.1:{upstream.port}"}}
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            seen = {}
+            app.pool.note = lambda host, iface, what: seen.setdefault(what, 0)
+            await c.get("https://crt.sh/?q=no&output=json&forbid_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert list(seen) == ["other"]  # an HTML error page is still no answer
+
+    run(t())
