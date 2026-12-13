@@ -487,3 +487,11 @@ def test_shared_public_ip_still_stops_startup():
         asyncio.run(run())
     finally:
         srv.shutdown()
+
+
+def test_free_port_never_repeats(monkeypatch):
+    from . import conftest
+    draws = iter([21001, 21001, 21001, 21002])
+    monkeypatch.setattr(conftest, "_given", set())
+    monkeypatch.setattr(conftest.random, "randint", lambda a, b: next(draws))
+    assert conftest.free_port() != conftest.free_port()

@@ -19,14 +19,21 @@ import dns.rrset
 import pytest
 
 
+_given: set[int] = set()
+
+
 def free_port() -> int:
     """Below the range the system hands to outgoing connections (32768 up), so that one of the
-    tests' own connections cannot take the port before the server under test binds it."""
+    tests' own connections cannot take the port before the server under test binds it. Never the
+    same port twice: a test asks for several before it uses any."""
     while True:
         port = random.randint(20000, 32000)
+        if port in _given:
+            continue
         with socket.socket() as s:
             try:
                 s.bind(("127.0.0.1", port))
+                _given.add(port)
                 return port
             except OSError:
                 continue
