@@ -15,6 +15,7 @@ from .proxy import ProxyServer
 from .service import CacheService
 from .store import SQLiteStore
 from .whois import WhoisServer
+from .dnszones import DnsServer
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class App:
         self.ca: Authority | None = None
         self.proxy: ProxyServer | None = None
         self.whois: WhoisServer | None = None
+        self.dns: DnsServer | None = None
         self.admin: AdminServer | None = None
 
     async def start(self) -> None:
@@ -53,13 +55,15 @@ class App:
         self.service.start()
         self.proxy = ProxyServer(c, self.service, self.ca)
         self.whois = WhoisServer(c, self.service, self.pool)
+        self.dns = DnsServer(c, self.service.zones)
         self.admin = AdminServer(c, self.service, self.ca)
         await self.proxy.start()
         await self.whois.start()
+        await self.dns.start()
         await self.admin.start()
 
     async def stop(self) -> None:
-        for part in (self.proxy, self.whois, self.admin):
+        for part in (self.proxy, self.whois, self.dns, self.admin):
             if part is not None:
                 await part.close()
         if self.service is not None:

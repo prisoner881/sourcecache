@@ -510,6 +510,23 @@ class OutboundPool:
                 last = e
         raise UpstreamError(f"{host}:{port}: cannot connect ({last})")
 
+    async def udp(self, iface: OutIface, host: str, port: int, payload: bytes, accept, timeout: float) -> bytes:
+        """Send one datagram from the interface; the first reply ``accept`` takes."""
+        loop = asyncio.get_running_loop()
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setblocking(False)
+            for level, opt, val in iface.socket_options():
+                sock.setsockopt(level, opt, val)
+            if iface.address:
+                sock.bind((iface.address, 0))
+            await loop.sock_connect(sock, (host, port))  # only that server's datagrams are received
+            await loop.sock_sendall(sock, payload)
+            async with asyncio.timeout(timeout):
+                while True:
+                    data = await loop.sock_recv(sock, 65535)
+                    if accept(data):
+                        return data
+
     # -- refusals: kept in the cache database --------------------------------------------
     def public_ip(self, iface: OutIface) -> str | None:
         return iface.observed_public_ip or iface.public_ip

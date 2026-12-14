@@ -86,6 +86,15 @@ hostAliases:
 
 **WHOIS (port 43).** WHOIS ignores proxy settings and doesn't name the server in the query. So each `whois.listeners` entry stands in for one server, on an address of its own: point the server's name at that address. Servers without a listener are asked directly and aren't cached.
 
+### DNS sources
+
+Some DNS zones are really databases. For the zones under `dns.zones` (Team Cymru's IP-to-network lookups, `asn.cymru.com`) sourcecache asks the zone's own name servers directly, from the outbound interfaces in turn, and caches the answers for their records' TTL. A public resolver would ask from its own address. Two ways in:
+
+- **DNS over HTTPS** through the proxy: nothing to set up. `dnschecker --dns doh` with the variables from `sourcecache env` uses it.
+- **A DNS listener** (UDP and TCP): set `dns.listeners` and point the tool's resolver at it. Questions outside the zones are relayed unchanged to `dns.forward` (default: the system's resolver) and are not cached. Tools' `--resolver` options take an address without a port, so this needs port 53, which Linux reserves for root: see `net.ipv4.ip_unprivileged_port_start`. Use an address such as `127.0.0.2:53`; systemd-resolved already has `127.0.0.53:53`. Do not listen on an address others can reach: it would be an open resolver.
+
+If a zone's servers do not answer, refuse or fail, the question goes to the ordinary resolver.
+
 ## Outbound interfaces
 
 Every interface in `outbound.interfaces` carries traffic. For each upstream host, a request goes to the interface with the fewest requests in flight to that host, then to the one that has waited longest. That rotates evenly while each interface keeps to the source's limits on its own (`limits.concurrency` and `limits.interval` apply per host and per interface). With three interfaces, crt.sh at `interval: 1s` sees three requests a second, one from each address. `weight: 2` gives an interface twice the share.

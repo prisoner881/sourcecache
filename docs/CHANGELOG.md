@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.8.0 — 2026-12-13
+
+- **DNS sources.** Zones under `dns.zones` (first: Team Cymru's IP-to-network lookups, `asn.cymru.com`) are asked at their own name servers, from every outbound interface in turn, and cached for their records' TTL. Reached through DNS over HTTPS via the proxy, with nothing to set up, or through a DNS listener (`dns.listeners`, UDP and TCP) that relays all other names to the system's resolver. Whenever a zone's servers fail, the ordinary resolver answers. Refusals and outcomes are recorded like any other source's.
+
 ## 0.7.2 — 2026-12-13
 
 - **The rotation goes on across restarts.** When each host was last asked from each public IP is kept in the cache database (`last_use`), and the IP unused the longest goes next. Every process used to start with the same interface, so a source asked once per process used only 1 or 2 of 47 IPs.

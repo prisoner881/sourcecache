@@ -12,14 +12,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from urllib.parse import parse_qsl
+
+import dns.message
 
 from . import learn, keys, ttl as ttlmod, validate
 from .config import Config, Source
+from .dnszones import DnsZones
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
 from .outbound import OutboundPool, UpstreamError, UpstreamResponse
 from .store import Entry, Store
@@ -135,6 +140,7 @@ class CacheService:
         self.pool = pool
         self.metrics: dict[str, SourceMetrics] = {}
         self.crtsh = CrtshDatabase(pool)
+        self.zones = DnsZones(config, self, pool)
         self._inflight: dict[bytes, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
         self._started = time.time()
@@ -280,6 +286,11 @@ class CacheService:
 
     async def _fill(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
         mm = self.m(source.name)
+        if source.validate == "doh":
+            own = await self._own_dns_zone(req)
+            if own is not None:
+                await self._maybe_store(source, key, req, own)
+                return _Fetched(own.status, own.reason, own.headers, own.body)
         mm.upstream += 1
         if source.crtsh_database and req.method == "GET":
             sql = crtsh_translate(req.path, req.query)
@@ -299,6 +310,26 @@ class CacheService:
                                                       not_found=source.negative_status if source else ())
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
+
+    async def _own_dns_zone(self, req: ClientRequest) -> UpstreamResponse | None:
+        """A DNS-over-HTTPS question (RFC 8484) below one of ``dns.zones``: answered from the zone's own
+        servers, over our interfaces. None: the DoH service answers it."""
+        try:
+            if req.method == "POST":
+                wire = req.body
+            else:
+                packed = dict(parse_qsl(req.query)).get("dns", "")
+                wire = base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4))
+            if len(wire) < 12:
+                return None
+            reply = await self.zones.answer(dns.message.from_wire(wire))
+        except Exception as e:  # noqa: BLE001 - the DoH service can still answer
+            log.debug("DNS zone route: %s", type(e).__name__)
+            return None
+        if reply is None:
+            return None
+        return UpstreamResponse(200, "OK", [("Content-Type", "application/dns-message")],
+                                reply.to_wire(max_size=65535), "", req.host)
 
     def _rate_limit_check(self, source: Source | None, req: ClientRequest | None = None):
         """For OutboundPool.request: answers that mean "this IP is refused" for the source: a quota

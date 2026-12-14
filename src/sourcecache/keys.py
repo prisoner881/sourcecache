@@ -53,6 +53,11 @@ def post_key(normalized: str, content_type: str, body: bytes) -> bytes:
     return _digest(b"POST", normalized.encode(), content_type.lower().split(";")[0].strip().encode(), body)
 
 
+def dns_key(request: str) -> bytes:
+    """``dns://zone/name/type``, lower case."""
+    return _digest(b"DNS", request.encode())
+
+
 def doh_post_key(normalized: str, body: bytes) -> bytes:
     """RFC 8484 POST: the 2-byte message ID differs per query, so it is zeroed."""
     return _digest(b"DOH", normalized.encode(), b"\0\0" + body[2:] if len(body) >= 2 else body)

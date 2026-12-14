@@ -52,6 +52,16 @@ passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (
 #   (curl, python-httpx, ...) for every source; a source's own user_agent wins. Set it in your
 #   local configuration: it usually holds a name and e-mail address.
 
+dns:
+  listeners: []             # e.g. - 127.0.0.1:5353   (UDP and TCP); point a tool's resolver at it
+  # forward: 192.0.2.53     # where all other questions go; default: the system's resolver
+  timeout: 2s               # per try at a zone's server
+  zones:                    # asked at their own servers, from every interface in turn, and cached
+    - name: cymru           # Team Cymru IP-to-network (ASN) lookups (dnschecker)
+      zones: [asn.cymru.com]
+      ttl: 1d               # at most: the records' own TTL (4 h) counts
+      negative_ttl: 1h
+
 whois:
   listeners: []             # e.g. - {listen: 127.10.0.43:43, server: whois.verisign-grs.com}
   ttl: 1d

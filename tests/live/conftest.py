@@ -68,6 +68,7 @@ class Live:
         self.tmp = tmp
         self.user_agent = user_agent
         self.proxy_port, self.admin_port, self.whois_port = free_port(), free_port(), free_port()
+        self.dns_port = free_port()
         certs.create_ca(tmp / "ca.pem", tmp / "ca.key")
         sources = []
         self.config = config.parse({
@@ -77,6 +78,7 @@ class Live:
             # with configured interfaces, check at start that each has its own public IP
             "outbound": {"interfaces": configured_interfaces()} if configured_interfaces()
                         else {"public_ip_check": {"url": None}},
+            "dns": {"listeners": [f"127.0.0.1:{self.dns_port}"]},
             "whois": {"listeners": [{"listen": f"127.0.0.1:{self.whois_port}",
                                      "server": "whois.verisign-grs.com"}]},
             "sources": sources,

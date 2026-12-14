@@ -134,6 +134,18 @@ class WhoisListener:
 
 
 @dataclass
+class DnsZone:
+    """A DNS zone that is a data source: asked at its own name servers, from every interface in turn."""
+
+    name: str
+    zones: list[str]
+    ttl: float = 86400.0  # at most; the records' own TTL counts
+    negative_ttl: float = 3600.0
+    limits: Limits = field(default_factory=lambda: Limits(concurrency=4, interval=0.0))
+    servers: list[tuple[str, int]] = field(default_factory=list)  # instead of the zone's NS records
+
+
+@dataclass
 class Config:
     proxy_listen: tuple[str, int] | None = ("127.0.0.1", 3128)
     tls_listen: tuple[str, int] | None = None
@@ -165,6 +177,11 @@ class Config:
     passthrough: str = "direct"  # direct | reject: CONNECTs to hosts that are not cached
     user_agent: str | None = None  # every source's user_agent unless it sets its own
     sources: list[Source] = field(default_factory=list)
+
+    dns_listeners: list[tuple[str, int]] = field(default_factory=list)
+    dns_forward: tuple[str, int] | None = None  # None: the system's resolver (/etc/resolv.conf)
+    dns_timeout: float = 2.0
+    dns_zones: list[DnsZone] = field(default_factory=list)
 
     whois_listeners: list[WhoisListener] = field(default_factory=list)
     whois_ttl: float = 86400.0
@@ -207,6 +224,14 @@ def _load_yaml(text: str, where: str) -> dict:
 def defaults_raw() -> dict:
     text = resources.files("sourcecache").joinpath("data/defaults.yaml").read_text(encoding="utf-8")
     return _load_yaml(text, "built-in defaults")
+
+
+def _address(value: Any, what: str) -> tuple[str, int]:
+    """``192.0.2.1`` or ``192.0.2.1:5353`` (DNS servers: the port is 53 unless given)."""
+    host, _, port = str(value).strip().partition(":")
+    if not host or (port and not port.isdigit()):
+        raise ConfigError(f"{what}: expected an IPv4 address, with :port if it is not 53, got {value!r}")
+    return host, int(port or 53)
 
 
 def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
@@ -366,6 +391,22 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         for s in c.sources:
             if not s.user_agent:
                 s.user_agent = c.user_agent
+
+    d = merged.get("dns", {}) or {}
+    c.dns_listeners = [host_port(x) for x in d.get("listeners", []) or []]
+    if d.get("forward"):
+        c.dns_forward = _address(d["forward"], "dns.forward")
+    c.dns_timeout = duration(d.get("timeout", "2s"), "dns.timeout")
+    c.dns_zones = []
+    for z in d.get("zones", []) or []:
+        if not z.get("name") or not z.get("zones"):
+            raise ConfigError(f"dns.zones: each needs 'name' and 'zones' ({z!r})")
+        c.dns_zones.append(DnsZone(
+            name=str(z["name"]), zones=[str(x).strip(".").lower() for x in z["zones"]],
+            ttl=min(duration(z.get("ttl", "1d"), f"dns zone {z['name']}: ttl"), c.max_ttl),
+            negative_ttl=duration(z.get("negative_ttl", "1h"), f"dns zone {z['name']}: negative_ttl"),
+            limits=Limits.parse(z.get("limits"), Limits(concurrency=4, interval=0.0)),
+            servers=[_address(x, f"dns zone {z['name']}: servers") for x in z.get("servers", []) or []]))
 
     w = merged.get("whois", {}) or {}
     c.whois_listeners = []

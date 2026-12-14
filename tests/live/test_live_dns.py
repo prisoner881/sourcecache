@@ -1,0 +1,63 @@
+"""Team Cymru's IP-to-network lookups through the DNS listener and through DNS over HTTPS."""
+
+import dns.exception
+import dns.message
+import dns.query
+import dns.resolver
+import pytest
+
+from sourcecache import keys
+
+pytestmark = pytest.mark.live
+
+ZONE = "origin.asn.cymru.com"
+IPS = ["8.8.8.8", "1.1.1.1", "9.9.9.9", "208.67.222.222", "192.5.6.30"]
+
+
+def qname(ip):
+    return ".".join(reversed(ip.split("."))) + "." + ZONE
+
+
+def ask(live, name, rdtype="TXT", tcp=False):
+    q = dns.message.make_query(name, rdtype, use_edns=0, payload=1232)
+    return (dns.query.tcp if tcp else dns.query.udp)(q, "127.0.0.1", port=live.dns_port, timeout=15)
+
+
+def values(rrset):
+    return sorted(r.to_text() for r in rrset)
+
+
+def test_cymru_lookups_come_from_its_own_servers_over_many_ips(live):
+    live.call(live.app.store.purge(source="dns"))
+    before = live.stats()["sources"].get("dns", {})
+    for ip in IPS:
+        r = ask(live, qname(ip))
+        assert r.answer, r
+        try:
+            ordinary = dns.resolver.resolve(qname(ip), "TXT")
+        except dns.exception.DNSException:
+            continue  # the ordinary resolver sometimes gets no answer from these servers: nothing to compare
+        assert values(r.answer[0]) == values(ordinary)
+    st = live.stats()
+    if st["sources"]["dns"]["stored"] - before.get("stored", 0) < len(IPS):
+        pytest.skip("Team Cymru's servers did not answer every question; the resolver did")
+    live.call(live.app.store.set_last_use(live.app.pool.take_used()))
+    used = live.sql("SELECT count(*) FROM last_use WHERE host = 'asn.cymru.com'")[0][0]
+    assert used >= min(len(IPS), len(live.app.pool.ifaces))
+    assert ask(live, qname(IPS[0]), tcp=True).answer
+    after = live.stats()["sources"]["dns"]
+    assert after["hits"] - st["sources"]["dns"]["hits"] == 1
+
+
+def test_other_names_are_relayed(live):
+    r = ask(live, "example.com", "A")
+    assert r.answer and r.answer[0].rdtype == 1
+
+
+def test_cymru_over_dns_over_https(live):
+    q = dns.message.make_query(qname("8.8.4.4"), "TXT", use_edns=0, payload=1232)
+    live.purge_key(keys.doh_post_key(keys.normalize("https", "dns.google", None, "/dns-query", ""), q.to_wire()))
+    r = live.client.post("https://dns.google/dns-query", content=q.to_wire(),
+                         headers={"content-type": "application/dns-message"})
+    assert r.status_code == 200 and "15169" in dns.message.from_wire(r.content).answer[0][0].to_text()
+    assert live.sql("SELECT count(*) FROM cache_entry WHERE source = 'dns' AND request LIKE '%4.4.8.8.origin%'")[0][0] == 1

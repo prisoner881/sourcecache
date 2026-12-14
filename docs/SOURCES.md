@@ -51,13 +51,18 @@ SF = structurefinder, DF = domainfinder, DC = dnschecker, MC = mailchecker, HM =
 | hypermass | SiteDossier (plain HTTP) | www.sitedossier.com | `sitedossier` |
 | hypermass | IPVerse ASN prefix lists | raw.githubusercontent.com/ipverse | `ipverse` |
 
+## DNS sources
+
+| Tool | Source | Zone | Cached as |
+|---|---|---|---|
+| dnschecker | Team Cymru IP-to-network (ASN) lookups | asn.cymru.com | `dns` (see the README for the two ways in) |
+
 ## Keyless sources not cached yet
 
 | Tool | Source | Why not yet |
 |---|---|---|
 | hypermass | bgp.tools WHOIS (port 43, bulk queries) | Hypermass resolves `bgp.tools` with its own DNS resolvers (`whois/bgptools/plugin.go:62`), so a hostname override cannot redirect it. Needs a hypermass setting or code change; the WHOIS listener already supports its `begin`…`end` queries. |
-| dnschecker | Team Cymru IP-to-ASN | DNS protocol, not HTTP or WHOIS. Needs a DNS listener (future feature). |
-| mailchecker | About 40 DNS blocklists | DNS protocol; blocklist answers must be fresh, and several lists refuse queries from shared resolvers. Needs a DNS listener (future feature). |
+| mailchecker | About 40 DNS blocklists | sourcecache can ask DNS zones directly (`dns.zones`), but none of the lists is configured: their answers must be fresh, and some restrict how they may be queried. |
 | hypermass | Wayback Machine, Ask/Bing, DuckDuckGo | Plugins exist but are not loaded. Search-engine scraping is against their terms. |
 
 ## Sources that need a key (not cached)
