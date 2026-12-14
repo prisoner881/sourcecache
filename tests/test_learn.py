@@ -77,14 +77,14 @@ def test_outcomes_are_counted_and_kept(tmp_path, upstream):
                 await c.get(f"https://crt.sh/?q=ok{n}&output=json")
                 await c.get(f"https://crt.sh/?q=ok{n}&output=json")  # a hit: not an upstream request
                 if n:
-                    await c.get("https://crt.sh/?q=lim&output=json&tryagain_from=127.0.0.1,127.0.0.2")
+                    await c.get("https://crt.sh/?q=lim&output=json&tryagain_from=127.0.0.1,127.0.0.2,127.0.0.3")
         async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
             rows, began = await app.store.outcomes(0)
             total = {}
             for host, ip, at, what, n in rows:
                 assert host == "crt.sh" and at % SLOT == 0 and at >= began
                 total[what] = total.get(what, 0) + n
-            assert total["ok"] == 3 and 1 <= total["limit"] <= 2
+            assert total == {"ok": 2, "limit": 3}
             assert (await app.service.stats())["learned"]["crt.sh"]["verdict"].startswith("limit")
 
     run(t())
@@ -107,3 +107,44 @@ def test_a_sources_own_way_to_say_not_found_is_an_answer(tmp_path, upstream):
             assert list(seen) == ["other"]  # an HTML error page is still no answer
 
     run(t())
+
+
+def test_rotation_goes_on_where_the_last_process_stopped(tmp_path, upstream):
+    """One request per process must still use every interface in turn, for each host by itself."""
+    extra = {"sources": [{"name": n, "limits": FAST, "crtsh_database": False} for n in ("crtsh", "rdap_domain")],
+             "upstream_override": {h: f"http://127.0.0.1:{upstream.port}" for h in ("crt.sh", "rdap.org")}}
+
+    async def t():
+        for n in range(6):
+            async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+                await c.get(f"https://crt.sh/?q=turn{n}&output=json")
+                await c.get(f"https://rdap.org/domain/turn{n}.example")
+        for path in ("q=turn", "/domain/turn"):
+            assert upstream.addresses(path) == {"127.0.0.1": 2, "127.0.0.2": 2, "127.0.0.3": 2}, path
+
+    run(t())
+
+
+def test_an_interface_never_used_for_a_host_comes_first(tmp_path, upstream):
+    from sourcecache import config
+    from sourcecache.config import Limits
+    from sourcecache.outbound import OutboundPool
+    import asyncio
+    import time
+
+    async def t():
+        pool = OutboundPool(config.parse({"outbound": {"interfaces": [
+            {"name": n, "address": a} for n, a in (("a", "127.0.0.1"), ("b", "127.0.0.2"), ("c", "127.0.0.3"))]}}))
+        await pool.start(check_public_ips=False)
+        now = time.time()
+        # long before this machine started: still "used", so after the one never used
+        pool.restore_use([("h", "interface:a", now - 13 * DAY), ("h", "interface:b", now - 12 * DAY)])
+        got = []
+        for _ in range(3):
+            i = await pool.acquire("h", Limits(1, 0.0), set())
+            got.append(i.name)
+            await pool.release("h", i)
+        assert got == ["c", "a", "b"]
+        await pool.close()
+
+    asyncio.run(t())

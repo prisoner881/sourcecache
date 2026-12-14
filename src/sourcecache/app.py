@@ -45,6 +45,7 @@ class App:
         lookback = 2 * max(c.host_backoff_max, 86400.0)
         self.pool.host_streak.update(await self.store.host_streaks(time.time() - lookback))
         self.pool.answered_sink = self.store.host_answered
+        self.pool.restore_use(await self.store.last_use())
         n = self.pool.restore_availability(await self.store.availability())
         if n:
             log.info("%d host/interface pair(s) still unavailable from earlier refusals; resting them", n)
@@ -67,6 +68,7 @@ class App:
             await self.pool.flush_refusals()
             if self.store is not None:
                 await self.store.add_outcomes(self.pool.take_outcomes())
+                await self.store.set_last_use(self.pool.take_used())
             await self.pool.close()
         if self.store is not None:
             await self.store.close()

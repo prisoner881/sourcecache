@@ -88,7 +88,7 @@ class UpstreamResponse:
 @dataclass
 class _HostIfaceState:
     inflight: int = 0
-    last_start: float = 0.0  # monotonic
+    last_start: float = float("-inf")  # monotonic; never used for this host: first in line
     rest_until: float = 0.0  # monotonic
     sent: int = 0
     rate_limited: int = 0
@@ -172,6 +172,7 @@ class OutboundPool:
         self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
+        self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
 
@@ -338,6 +339,7 @@ class OutboundPool:
                     st.last_start = now
                     st.sent += 1
                     best.requests += 1
+                    self._used[(host, self.public_ip(best) or f"interface:{best.name}")] = time.time()
                     return best
                 await asyncio.sleep(wait)
                 continue
@@ -518,6 +520,11 @@ class OutboundPool:
         ip = self.public_ip(iface) or f"interface:{iface.name}"
         self._outcomes[(host, ip, now - now % learn.SLOT, what)] += 1
 
+    def take_used(self) -> list[tuple[str, str, float]]:
+        rows = [(*k, at) for k, at in self._used.items()]
+        self._used.clear()
+        return rows
+
     def take_outcomes(self) -> list[tuple[str, str, int, str, int]]:
         rows = [(*k, n) for k, n in self._outcomes.items()]
         self._outcomes.clear()
@@ -592,6 +599,19 @@ class OutboundPool:
         task = asyncio.get_running_loop().create_task(emit())
         self._sink_tasks.add(task)
         task.add_done_callback(self._sink_tasks.discard)
+
+    def restore_use(self, rows: list[tuple[str, str, float]]) -> None:
+        """(host, ip key, last used (unix time)): carry on each host's rotation where earlier processes
+        left it. Without this every process starts with the same interface, and a source asked once
+        per process is only ever asked from one public IP."""
+        now_m, now_w = time.monotonic(), time.time()
+        by_key = {f"interface:{i.name}": i for i in self.ifaces}
+        by_key |= {self.public_ip(i): i for i in self.ifaces if self.public_ip(i)}
+        for host, ip_key, used in rows:
+            iface = by_key.get(ip_key)
+            if iface is not None:
+                st = self._st(host, iface)
+                st.last_start = max(st.last_start, now_m - max(0.0, now_w - used))
 
     def restore_availability(self, rows: list[dict]) -> int:
         """Rest interfaces until the times the database expects hosts to accept them again."""

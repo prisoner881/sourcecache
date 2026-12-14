@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS outcome (
     n       INTEGER NOT NULL,
     PRIMARY KEY (host, ip_key, slot, what)
 ) WITHOUT ROWID;
+
+-- when each host was last asked from each public IP: the rotation goes on from here after a restart
+CREATE TABLE IF NOT EXISTS last_use (
+    host    TEXT NOT NULL,
+    ip_key  TEXT NOT NULL,
+    at      REAL NOT NULL,         -- unix time
+    PRIMARY KEY (host, ip_key)
+) WITHOUT ROWID;
 """
 
 COMPRESS_MIN = 1024
@@ -137,6 +145,8 @@ class Store(Protocol):
     async def host_answered(self, host: str) -> None: ...
     async def add_outcomes(self, rows: list[tuple[str, str, int, str, int]]) -> None: ...
     async def outcomes(self, since: float) -> tuple[list[tuple], float]: ...
+    async def set_last_use(self, rows: list[tuple[str, str, float]]) -> None: ...
+    async def last_use(self) -> list[tuple[str, str, float]]: ...
     async def close(self) -> None: ...
 
 
@@ -238,6 +248,7 @@ class SQLiteStore:
             db.execute("DELETE FROM rate_limit_event WHERE at < ?", (now - EVENT_DAYS * 86400,))
             db.execute("DELETE FROM availability WHERE available_at < ?", (now - EVENT_DAYS * 86400,))
             db.execute("DELETE FROM outcome WHERE slot < ?", (now - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM last_use WHERE at < ?", (now - EVENT_DAYS * 86400,))
             if total:
                 db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 db.execute("PRAGMA incremental_vacuum")
@@ -364,6 +375,16 @@ class SQLiteStore:
                 raise
         if rows:
             await self._run(w)
+
+    async def set_last_use(self, rows: list[tuple[str, str, float]]) -> None:
+        def w() -> None:
+            self._conn().executemany("INSERT INTO last_use (host, ip_key, at) VALUES (?,?,?) ON CONFLICT(host, ip_key)"
+                                     " DO UPDATE SET at = max(at, excluded.at)", rows)
+        if rows:
+            await self._run(w)
+
+    async def last_use(self) -> list[tuple[str, str, float]]:
+        return await self._run(lambda: self._conn().execute("SELECT host, ip_key, at FROM last_use").fetchall())
 
     async def outcomes(self, since: float) -> tuple[list[tuple], float]:
         """(rows (host, ip, slot, what, n), when counting began)."""

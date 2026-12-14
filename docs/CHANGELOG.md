@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.7.2 — 2026-12-13
+
+- **The rotation goes on across restarts.** When each host was last asked from each public IP is kept in the cache database (`last_use`), and the IP unused the longest goes next. Every process used to start with the same interface, so a source asked once per process used only 1 or 2 of 47 IPs.
+
 ## 0.7.1 — 2026-12-13
 
 - A source's own "not found" status (`negative_status`, such as Entra's 400 for an unknown tenant) counts as an answer when learning what sources do.
