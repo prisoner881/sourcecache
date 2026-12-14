@@ -46,6 +46,8 @@ DROP_REQUEST = HOP_BY_HOP | {"host", "content-length", "accept-encoding"}
 # Not relayed to the tool or stored: the body is decoded, re-framed and re-dated by sourcecache.
 DROP_RESPONSE = HOP_BY_HOP | {"content-encoding", "content-length", "set-cookie", "date", "age", "alt-svc"}
 
+BURST_TRIES = 5  # refusals that say "again in 0 seconds" before giving up
+BURST_PAUSE = 0.7  # seconds, then twice as long each time: 0.7 + 1.4 + 2.8
 CONNECT_FAILURE_COOLDOWN = 15.0
 MAX_RETRY_AFTER = 3600.0
 SIOCGIFADDR = 0x8915
@@ -410,14 +412,14 @@ class OutboundPool:
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
-        stalls = 0
+        stalls = bursts = 0
         stated_waits: list[float | None] = []  # per refusal: the retry time the source stated, if it did
         rot = self.rotation.setdefault(host, Counter())
         now_m = time.monotonic()
         resting_before = any(st.rest_until > now_m for (h, _), st in self._state.items() if h == host)
         while True:
             refused_so_far = last_429 is not None or last_error is not None
-            give_up = refused_so_far and len(tried) >= self.config.max_tries
+            give_up = refused_so_far and (len(tried) >= self.config.max_tries or bursts >= BURST_TRIES)
             if not give_up:
                 try:
                     iface = await self.acquire(host, limits, tried)
@@ -491,6 +493,12 @@ class OutboundPool:
                          kind, resp.status, wait, where)
                 rot["refusals"] += 1
                 last_429 = resp
+                if stated is not None and stated < 2:
+                    # "Retry-After: 0" from one address after another: a burst limit on our whole network
+                    # (registrars do this). A moment helps there, more addresses only add to the burst.
+                    bursts += 1
+                    if 2 <= bursts < BURST_TRIES:
+                        await asyncio.sleep(BURST_PAUSE * 2 ** (bursts - 2))
                 continue
             answer = _is_answer(resp, url, not_found)
             self.note(host, iface, "ok" if answer else "server_error" if resp.status >= 500

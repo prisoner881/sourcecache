@@ -172,6 +172,22 @@ def test_a_stated_retry_time_sets_the_host_wide_rest(tmp_path, upstream):
     run(t())
 
 
+def test_a_burst_limit_on_all_addresses_gets_a_moment(tmp_path, upstream, monkeypatch):
+    """"Retry-After: 0" everywhere: pause between tries instead of spending ten addresses in half a second."""
+    monkeypatch.setattr("sourcecache.outbound.BURST_PAUSE", 0.1)
+    extra = _backoff_cfg(upstream, max_tries=10)
+    extra["outbound"]["interfaces"] = [{"name": f"lo{i}", "address": f"127.0.0.{i + 1}"} for i in range(9)]
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=burst1&output=json&burst=0.25")
+            assert r.status_code == 200 and upstream.count("q=burst1") == 4  # refused at 0, 0 and 0.1 s
+            r = await c.get("https://crt.sh/?q=burst2&output=json&burst=60")
+            assert r.status_code == 429 and upstream.count("q=burst2") == 5
+
+    run(t())
+
+
 def test_backoff_is_capped(tmp_path, upstream):
     extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m", host_backoff_max="1h")
 

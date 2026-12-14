@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.2 — 2026-12-14
+
+- **Burst limits on a whole network** (rdap.networksolutions.com, rdap.gmoregistry.net: "Retry-After: 0" from one address after another) get a short pause between tries and at most five tries. Ten addresses used to be refused within half a second, where a second's wait would have done.
+
 ## 0.10.1 — 2026-12-14
 
 - Learning: a source counts as flaky from 5% failed requests, not 1%. rdap.verisign.com was called flaky for a few failed connections in a hundred.

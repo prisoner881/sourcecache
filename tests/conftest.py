@@ -83,6 +83,11 @@ def make_handler(up: Upstream):
                 time.sleep(float(q["slow_s"]))
             if client in q.get("ratelimit_from", "").split(","):
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if "burst" in q:  # one limit for all addresses: nothing for the first `burst` seconds
+                with up.lock:
+                    first = up.__dict__.setdefault("bursts", {}).setdefault(q["q"], time.monotonic())
+                if time.monotonic() - first < float(q["burst"]):
+                    return self._send(429, b"slow down", "text/plain", [("Retry-After", "0")])
             if "botcheck" in q:  # Vercel's "verifying your browser" page
                 return self._send(429, b"<html>Security Checkpoint</html>", "text/html", [("x-vercel-mitigated", "challenge")])
             if client in q.get("forbid_from", "").split(","):  # a per-IP block
