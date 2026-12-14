@@ -42,6 +42,8 @@ SOURCE = "dns"
 PAYLOAD = 1232  # EDNS UDP size that is not fragmented on the way
 SERVERS_TTL = 3600.0
 FORWARD_TIMEOUT = 8.0
+FAILURES_BEFORE_PAUSE = 2  # questions in a row a zone's servers failed
+PAUSE = 60.0  # then the ordinary resolver answers at once for this long
 _NOT_LOOKUPS = {dns.rdatatype.ANY, dns.rdatatype.AXFR, dns.rdatatype.IXFR}
 
 
@@ -66,6 +68,8 @@ class DnsZones:
         self._zones = {dns.name.from_text(z): zone for zone in config.dns_zones for z in zone.zones}
         self._servers: dict[dns.name.Name, tuple[float, list[tuple[str, int]]]] = {}
         self._turn = itertools.count()
+        self._failures: dict[dns.name.Name, int] = {}
+        self._paused: dict[dns.name.Name, float] = {}  # monotonic: until when a zone's servers are left alone
 
     def zone_for(self, name: dns.name.Name) -> tuple[dns.name.Name, DnsZone] | None:
         while True:
@@ -100,11 +104,18 @@ class DnsZones:
             mm.hits += 1
             body, age = entry.body, entry.age
         else:
+            if time.monotonic() < self._paused.get(origin, 0.0):
+                mm.bypass += 1
+                return None
             try:
                 body, _ = await self.service.coalesce(
                     key, mm, lambda: self._fill(origin, zone, q.name, q.rdtype, dnssec, request, key))
+                self._failures.pop(origin, None)
             except Exception as e:  # noqa: BLE001 - the ordinary resolver can still answer
                 mm.errors += 1
+                self._failures[origin] = self._failures.get(origin, 0) + 1
+                if self._failures[origin] >= FAILURES_BEFORE_PAUSE:
+                    self._paused[origin] = time.monotonic() + PAUSE  # after it, one failure pauses again
                 log.info("%s: %s; asking the ordinary resolver", request, e or type(e).__name__)
                 return None
             age = 0.0

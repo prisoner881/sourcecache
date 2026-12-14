@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.8.2 — 2026-12-13
+
+- DNS zones: after two questions in a row that a zone's servers did not answer, they are left alone for a minute and the ordinary resolver answers at once. During an outage every question used to wait 3 seconds first.
+
 ## 0.8.1 — 2026-12-13
 
 - DNS zones: 1 second per try instead of 2, so that the ordinary resolver is asked after at most 3 seconds. Team Cymru's servers are silent for seconds at a time.

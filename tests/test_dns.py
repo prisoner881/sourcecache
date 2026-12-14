@@ -238,3 +238,23 @@ def test_dns_configuration():
     assert c.dns_listeners == [("127.0.0.1", 5353)] and c.dns_forward == ("192.0.2.53", 53)
     assert [z.name for z in c.dns_zones] == ["cymru"]  # kept from the defaults
     assert config.parse({}).dns_listeners == []
+
+
+def test_silent_servers_are_left_alone_for_a_while(tmp_path, upstream, monkeypatch):
+    from sourcecache import dnszones
+    monkeypatch.setattr(dnszones, "PAUSE", 1.0, raising=False)
+    up = [False]
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q) if up[0] else None) as (app, _, ask, zone, res):
+            for n in range(4):
+                app.pool._state.clear()  # (the test has only three interfaces: let them all be tried again)
+                assert text(await ask(f"{n}.8.8.8.origin.asn.cymru.com")) == "from the resolver"
+            assert len(zone.asked) == 6 and len(res.asked) == 4  # two questions, three tries each; then none
+            up[0] = True
+            app.pool._state.clear()
+            await asyncio.sleep(1.1)
+            assert text(await ask()).startswith("15169")  # asked again after the pause
+            assert text(await ask("5.8.8.8.origin.asn.cymru.com")).startswith("15169")
+
+    run(t())
