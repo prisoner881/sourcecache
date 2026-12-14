@@ -2,6 +2,14 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.0 — 2026-12-14
+
+- **WHOIS through the proxy port**: `CONNECT <server>:43` is answered by the WHOIS cache, for any WHOIS server and without a listener or hostname override for each. domainfinder uses about 160 servers.
+- A WHOIS server that cannot be asked now gives a closed connection instead of a line of text, which a tool could store as the server's reply. After three interfaces without a connection the server counts as down; it used to be tried from all of them.
+- **A stated retry time sets the host-wide rest.** When a source refuses every interface tried and says each time when to come back, it rests that long (at least `default_cooldown`, doubling if it keeps refusing), not 30 minutes. Some registrars limit a whole network and ask for 60 seconds.
+- **A stuck request no longer holds everyone up.** RDAP and DNS-over-HTTPS requests without an answer after 8 and 4 seconds (`stall`, per source) are sent again from another interface. A tool's retries used to join the stuck request and wait with it, up to two minutes.
+- Questions to the ordinary DNS resolver are sent again every 2 seconds, in case a packet is lost.
+
 ## 0.9.0 — 2026-12-14
 
 - **Sources only.** Requests for anything that is not a source are refused, never relayed: CONNECTs get a 403, plain-HTTP requests a closed connection. They are logged and counted as `(refused)`. Until now target websites were tunnelled through when a tool sent everything to the proxy. `passthrough` is gone; `passthrough: direct` is an error.

@@ -6,6 +6,12 @@ is pointed at it with a hostname override (``whois.verisign-grs.com`` ->
 ``127.10.0.2`` in /etc/hosts or Kubernetes hostAliases), and the listener on
 ``127.10.0.2:43`` asks the real server through the outbound interfaces.
 
+A tool that can speak to the proxy needs no listener: ``CONNECT <server>:43`` on
+the proxy port is answered here too (proxy.py), for any WHOIS server.
+
+When a server cannot be asked, the connection closes without an answer, as a
+failed direct connection would: a made-up text could be taken for a reply.
+
 Replies that match ``whois.rate_limit_patterns`` count as HTTP 429: that
 interface rests for the server and the query moves to another interface; they
 are never stored. Replies matching ``whois.no_match_patterns`` are stored for
@@ -30,6 +36,7 @@ log = logging.getLogger(__name__)
 SOURCE = "whois"
 MAX_QUERY = 4096
 MAX_REPLY = 4 * 2**20
+UNREACHABLE_TRIES = 3  # a server that answers none of three interfaces is down; more would only take longer
 
 
 async def read_query(reader: asyncio.StreamReader, timeout: float) -> bytes:
@@ -73,12 +80,16 @@ class WhoisServer:
     async def close(self) -> None:
         await httpio.stop_servers(self.servers)
 
+    async def converse(self, server: str, reader, writer) -> None:
+        """One WHOIS exchange with a client: its query, the reply (nothing when there is none)."""
+        raw = await read_query(reader, self.config.whois_timeout)
+        if raw.strip():
+            writer.write(await self.answer(server, raw))
+            await writer.drain()
+
     async def _client(self, li: WhoisListener, reader, writer) -> None:
         try:
-            raw = await read_query(reader, self.config.whois_timeout)
-            if raw.strip():
-                writer.write(await self.answer(li.server, raw))
-                await writer.drain()
+            await self.converse(li.server, reader, writer)
         except (ValueError, ConnectionError):
             pass
         except Exception:
@@ -107,7 +118,8 @@ class WhoisServer:
             body, _ = await self.service.coalesce(key, mm, lambda: self._fill(server, query, raw, key))
         except UpstreamError as e:
             mm.errors += 1
-            return f"% sourcecache: {e}\r\n".encode()
+            log.info("WHOIS %s: no answer: %s", server, e)
+            return b""
         return body
 
     def _rate_limited(self, text: str) -> bool:
@@ -118,7 +130,13 @@ class WhoisServer:
         limits = self.config.whois_limits
         tried: set[str] = set()
         last_limited: bytes | None = None
+        unreachable = 0
         while True:
+            if unreachable >= UNREACHABLE_TRIES or len(tried) >= self.config.max_tries:
+                if last_limited is not None:
+                    mm.not_stored["rate limited"] += 1
+                    return last_limited
+                raise UpstreamError(f"{server}: no answer on {len(tried)} interfaces")
             try:
                 iface = await self.pool.acquire(server, limits, tried)
             except AllInterfacesResting as e:
@@ -135,6 +153,7 @@ class WhoisServer:
                 self.pool.refused(server, iface, 15.0, kind="connect_error", retry_from="default",
                                   detail=f"{type(e).__name__}: {e}", source=SOURCE)
                 log.info("WHOIS %s via %s: %s", server, iface.name, e)
+                unreachable += 1
                 continue
             finally:
                 await self.pool.release(server, iface)

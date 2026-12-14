@@ -300,3 +300,18 @@ def test_silent_servers_are_left_alone_for_a_while(tmp_path, upstream, monkeypat
             assert text(await ask("5.8.8.8.origin.asn.cymru.com")).startswith("15169")
 
     run(t())
+
+
+def test_a_lost_question_is_sent_again(tmp_path, upstream, monkeypatch):
+    monkeypatch.setattr("sourcecache.dnszones.RESEND", 0.2)
+    seen = []
+
+    def drops_the_first(q, c, tcp):
+        seen.append(1)
+        return None if len(seen) == 1 else txt(q, "second time", flags=0)
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q), drops_the_first) as (app, _, ask, *_r):
+            assert text(await ask("example.com")) == "second time" and len(seen) == 2
+
+    run(t())

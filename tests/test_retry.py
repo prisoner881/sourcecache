@@ -160,6 +160,18 @@ def test_host_backoff_doubles_survives_restarts_and_resets_on_success(tmp_path, 
     run(t())
 
 
+def test_a_stated_retry_time_sets_the_host_wide_rest(tmp_path, upstream):
+    """"Retry-After: 30" from every interface: the host rests a minute, not half an hour."""
+    async def t():
+        async with running(tmp_path, upstream, extra=_backoff_cfg(upstream, max_tries=3, host_backoff="30m")) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=stated&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 429
+            rests = (await app.service.stats())["resting"]["crt.sh"]
+            assert len(rests) == 3 and all(50 < v <= 60 for v in rests.values())  # default_cooldown at least
+
+    run(t())
+
+
 def test_backoff_is_capped(tmp_path, upstream):
     extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m", host_backoff_max="1h")
 

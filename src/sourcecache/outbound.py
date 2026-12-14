@@ -376,9 +376,11 @@ class OutboundPool:
         return urlunsplit((b.scheme, b.netloc, parts.path, parts.query, ""))
 
     async def _send(self, iface: OutIface, method: str, url: str, headers: list[tuple[str, str]],
-                    body: bytes | None, host: str) -> UpstreamResponse:
+                    body: bytes | None, host: str, stall: float | None = None) -> UpstreamResponse:
         fwd = [(k, v) for k, v in headers if k.lower() not in DROP_REQUEST]
-        req = iface.client.build_request(method, self._target(url), headers=fwd, content=body or None)
+        req = iface.client.build_request(method, self._target(url), headers=fwd, content=body or None,
+                                         **({"timeout": httpx.Timeout(stall, connect=self.config.connect_timeout)}
+                                            if stall else {}))
         resp = await iface.client.send(req, stream=True)
         try:
             chunks: list[bytes] = []
@@ -396,15 +398,20 @@ class OutboundPool:
 
     async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
                       limits: Limits, rate_limited=None, source: str | None = None,
-                      not_found: tuple[int, ...] = ()) -> UpstreamResponse:
+                      not_found: tuple[int, ...] = (), stall: float | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
-        ``not_found``: the statuses that are the source's way to say "no such thing" (an answer)."""
+        ``not_found``: the statuses that are the source's way to say "no such thing" (an answer).
+        ``stall``: after this long without an answer the request is sent again from another interface, twice
+        at most; the last one may take the full read timeout. Everyone waiting for the same question would
+        otherwise hang on one stuck connection."""
         host = (urlsplit(url).hostname or "").lower()
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
+        stalls = 0
+        stated_waits: list[float | None] = []  # per refusal: the retry time the source stated, if it did
         rot = self.rotation.setdefault(host, Counter())
         now_m = time.monotonic()
         resting_before = any(st.rest_until > now_m for (h, _), st in self._state.items() if h == host)
@@ -415,6 +422,8 @@ class OutboundPool:
                 try:
                     iface = await self.acquire(host, limits, tried)
                 except AllInterfacesResting as e:
+                    if stalls and not refused_so_far:
+                        raise UpstreamError(f"{host}: no answer in time", 504) from e
                     if not refused_so_far:
                         rot["all_resting"] += 1
                         return _resting_answer(host, e.retry_after)
@@ -423,13 +432,14 @@ class OutboundPool:
                 rot["refused_everywhere"] += 1
                 log.info("%s: refused on every interface tried (%d: %s)", host, len(tried), ", ".join(sorted(tried)))
                 if last_429 is not None:  # real refusals, not only connection failures: the host rests everywhere
-                    self.back_off_host(host, source)
+                    first = None if None in stated_waits else max(stated_waits, default=None)
+                    self.back_off_host(host, source, first=first)
                     return last_429
                 raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
             tried.add(iface.name)
             address = iface.address
             try:
-                resp = await self._send(iface, method, url, headers, body, host)
+                resp = await self._send(iface, method, url, headers, body, host, stall if stalls < 2 else None)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 self.refresh_addresses()
                 if iface.address != address:  # our address changed under the request: not the host's doing
@@ -445,6 +455,11 @@ class OutboundPool:
             except httpx.TimeoutException as e:
                 iface.errors += 1
                 self.note(host, iface, "network")
+                if stall and stalls < 2:
+                    stalls += 1
+                    rot["stalled"] += 1
+                    log.info("%s via %s: no answer in %.0fs; trying another interface", host, iface.name, stall)
+                    continue
                 raise UpstreamError(f"{host}: no answer in time ({type(e).__name__})", 504) from e
             except httpx.HTTPError as e:
                 iface.errors += 1
@@ -463,6 +478,7 @@ class OutboundPool:
                 if resp.status == 429 and verdict is None:
                     kind = "http_429"
                 stated, where = retry_time.stated(resp.header_map(), resp.body)
+                stated_waits.append(stated)
                 if stated is not None:
                     wait, where = stated, where
                 elif cooldown is not None:
@@ -584,15 +600,19 @@ class OutboundPool:
         if self._sink_tasks:
             await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
 
-    def back_off_host(self, host: str, source: str | None = None, why: str = "refused on every interface tried") -> float:
+    def back_off_host(self, host: str, source: str | None = None, why: str = "refused on every interface tried",
+                      first: float | None = None) -> float:
         """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time.
+        ``first`` replaces the 30 min: the longest wait the source itself asked for, when it did each time
+        (a registrar's "Retry-After: 60" must not cost half an hour).
         Requests that were refused together count once."""
         left = self.host_rest_until.get(host, 0.0) - time.monotonic()
         if left > 0:
             return left
         streak = self.host_streak.get(host, 0) + 1
         self.host_streak[host] = streak
-        wait = min(self.config.host_backoff * 2 ** (streak - 1), self.config.host_backoff_max)
+        base = self.config.host_backoff if first is None else max(first, self.config.default_cooldown)
+        wait = min(base * 2 ** (streak - 1), self.config.host_backoff_max)
         now_m = time.monotonic()
         self.host_rest_until[host] = now_m + wait
         for i in self.ifaces:

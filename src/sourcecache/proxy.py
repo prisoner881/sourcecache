@@ -5,6 +5,7 @@
   the private CA and answered by the cache. Plain-HTTP requests to cached hosts
   are answered by the cache too. Every other host is refused, never relayed: a
   tool's requests to its targets' own websites must not pass through here.
+  ``CONNECT <server>:43`` is a WHOIS question, answered by the WHOIS cache.
 * TLS listener (``listen.tls``): for tools redirected with hostname overrides
   (/etc/hosts, Kubernetes hostAliases) instead of proxy settings. The
   certificate is chosen from the client's SNI and the upstream host from the
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import ssl
 from urllib.parse import urlsplit
 
@@ -25,6 +27,7 @@ from .service import CacheService, ClientRequest
 
 log = logging.getLogger(__name__)
 
+HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})+$", re.IGNORECASE)
 REFUSED = "(refused)"  # in the statistics: requests that were not for a source
 
 
@@ -45,10 +48,11 @@ def _host_port(value: str, default_port: int) -> tuple[str, int]:
 
 
 class ProxyServer:
-    def __init__(self, config: Config, service: CacheService, authority: Authority):
+    def __init__(self, config: Config, service: CacheService, authority: Authority, whois=None):
         self.config = config
         self.service = service
         self.ca = authority
+        self.whois = whois
         self.servers: list[asyncio.base_events.Server] = []
         self._refused_hosts: set[str] = set()
 
@@ -100,6 +104,17 @@ class ProxyServer:
     async def _connect(self, head: httpio.RequestHead, reader, writer) -> None:
         host, port = _host_port(head.target, 443)
         host = host.lower().rstrip(".")
+        if port == 43 and self.whois is not None:
+            if not HOSTNAME.match(host):  # domainfinder once asked for "status:"
+                await httpio.simple(writer, 400, f"sourcecache: {host!r} is not a WHOIS server\n")
+                return
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await writer.drain()
+            try:
+                await self.whois.converse(host, reader, writer)
+            except ValueError:  # not a WHOIS query
+                pass
+            return
         if self.config.intercepts(host):
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()

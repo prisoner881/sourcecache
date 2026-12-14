@@ -79,7 +79,9 @@ def make_handler(up: Upstream):
                 up.log.append((client, self.command, parts.path, parts.query))
             if "slow" in q:
                 time.sleep(float(q["slow"]))
-            if q.get("ratelimit_from") == client:
+            if client in q.get("slow_from", "").split(","):
+                time.sleep(float(q["slow_s"]))
+            if client in q.get("ratelimit_from", "").split(","):
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
             if "botcheck" in q:  # Vercel's "verifying your browser" page
                 return self._send(429, b"<html>Security Checkpoint</html>", "text/html", [("x-vercel-mitigated", "challenge")])

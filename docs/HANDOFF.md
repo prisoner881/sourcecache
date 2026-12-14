@@ -1,6 +1,6 @@
 # sourcecache — Handoff
 
-As of 14 Dec 2026, version 0.9.0.
+As of 14 Dec 2026, version 0.10.0.
 
 ## Purpose and status
 
@@ -76,7 +76,7 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 
 | Tool | Verified | Left to do |
 |---|---|---|
-| domainfinder | Same verdicts for one seed, 60 candidates | Several full seeds; its own crt.sh database connection bypasses sourcecache (`--no-crtsh-db` sends those searches through it) |
+| domainfinder | 14 Dec 2026, with the sources-only setting (branch `feature/source-proxy`), 3 seeds, about 310 candidates: same verdicts, except where sourcecache got an answer the direct run did not (Brazil's registry) or the domain's own DNS is inconsistent | Merge the branch; a full-size seed; its own crt.sh database searches stay direct, because they return up to 50,000 names and sourcecache's stop at crt.sh's web limit of 10,000 |
 | dnschecker | Same results for iana.org with `--resolver 127.0.0.2` (DNS only; all 13 checks) | More domains; a sources-only setting for its RDAP and other HTTP sources |
 | mailchecker | Same results for one domain | More domains; blocklists (usage terms first) |
 | structurefinder | No | Install it; compare runs |
@@ -95,7 +95,7 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
    | HTTP answers from hosts not listed here | 153 | No (registrars' lookup services) |
 
    domainfinder also falls back to an expired answer when a fresh lookup fails, and shares registrar cooldowns between runs. Keyed (paid) sources are never cached here.
-   **Each Python tool needs a setting that sends only its source requests to sourcecache.** Proxy variables apply to the whole tool, websites included, and sourcecache refuses those. domainfinder already keeps two HTTP clients (`_client` for sources, `_web` for websites, `http.py`); only `_client` may get the proxy. The comparison tests in `tests/live/test_live.py` are skipped until then.
+   **Each Python tool needs a setting that sends only its source requests to sourcecache.** domainfinder has one on branch `feature/source-proxy` (`DOMAINFINDER_SOURCE_PROXY`, `_SOURCE_CA`, `DOMAINFINDER_DNS_SERVER`): it asks sourcecache first and goes direct for hosts that are refused, so no list of sources is needed. Proxy variables apply to the whole tool, websites included, and sourcecache refuses those. domainfinder already keeps two HTTP clients (`_client` for sources, `_web` for websites, `http.py`); only `_client` may get the proxy. The comparison tests in `tests/live/test_live.py` are skipped until then.
 4. WHOIS and DNS listeners on ports 43 and 53: allowed on this machine since 14 Dec 2026 (`net.ipv4.ip_unprivileged_port_start=43`) and tested there on `127.0.0.2:53` and `127.10.0.x:43`. No permanent server runs yet.
 5. Under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, streaming of large answers.
 

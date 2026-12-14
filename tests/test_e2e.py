@@ -444,6 +444,59 @@ def test_whois_listener(tmp_path, upstream, whois_upstream):
     run(t())
 
 
+def test_whois_through_the_proxy_port(tmp_path, upstream, whois_upstream):
+    """CONNECT <server>:43 needs no listener; a server that cannot be asked gives no made-up answer."""
+    async def ask(port, server, q):
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(f"CONNECT {server}:43 HTTP/1.1\r\nHost: {server}:43\r\n\r\n".encode())
+        assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        w.write(q.encode() + b"\r\n")
+        data = await r.read()
+        w.close()
+        return data
+
+    async def t():
+        extra = {"upstream_override": {"whois.other.test": f"127.0.0.1:{whois_upstream.server_address[1]}",
+                                       "whois.down.test": f"127.0.0.1:{free_port()}"},
+                 "whois": {"limits": FAST, "timeout": "5s"},
+                 "outbound": {"interfaces": [{"name": f"lo{i}", "address": f"127.0.0.{i + 1}"} for i in range(5)],
+                              "public_ip_check": {"url": None}}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, ports, _):
+            for _ in range(2):
+                assert b"Domain Name: EXAMPLE.COM" in await ask(ports["proxy"], "whois.other.test", "example.com")
+            assert len(whois_upstream.log) == 1
+            assert await ask(ports["proxy"], "whois.down.test", "example.com") == b""
+            await app.pool.flush_refusals()
+            assert sum(e["host"] == "whois.down.test" for e in await app.store.refusals(0)) == 3  # not all five
+
+    run(t())
+
+
+def test_whois_server_names_are_checked(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, ports, _):
+            r, w = await asyncio.open_connection("127.0.0.1", ports["proxy"])
+            w.write(b"CONNECT status::43 HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert (await r.read()).startswith(b"HTTP/1.1 400")
+            w.close()
+
+    run(t())
+
+
+def test_a_stalled_request_is_sent_again_from_another_interface(tmp_path, upstream):
+    extra = {"sources": [{"name": "crtsh", "limits": FAST, "crtsh_database": False, "stall": "300ms"}]}
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            began = time.monotonic()
+            r = await c.get("https://crt.sh/?q=stuck&output=json&slow_from=127.0.0.1&slow_s=3")
+            assert r.status_code == 200 and time.monotonic() - began < 2
+            r = await c.get("https://crt.sh/?q=slowall&output=json&slow=0.8")  # slow for everyone: the last try waits
+            assert r.status_code == 200 and upstream.count("q=slowall") == 3
+
+    run(t())
+
+
 def test_admin_endpoint(tmp_path, upstream):
     async def t():
         async with running(tmp_path, upstream, extra={"admin": {"token": "tok"}}) as (app, c, ports, _):

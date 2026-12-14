@@ -103,6 +103,7 @@ class Source:
     cache_post: bool = False  # cache POSTs keyed on their body (read-only APIs such as DoH)
     honor_no_store: bool = False
     min_ttl: float | None = None  # floor on upstream-stated TTLs; None = cache.min_ttl
+    stall: float | None = None  # no answer after this long: ask again from another interface; None = wait
     user_agent: str | None = None  # sent upstream in place of a missing or generic client User-Agent
     crtsh_database: bool = False  # crt.sh only: answer searches from its PostgreSQL database, web API as fallback
 
@@ -297,6 +298,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
         min_ttl=min_ttl,
+        stall=None if raw.get("stall") is None else duration(raw["stall"], f"source {name}: stall"),
         user_agent=(str(raw["user_agent"]).strip() or None) if raw.get("user_agent") else None,
         crtsh_database=bool(raw.get("crtsh_database", False)),
     )

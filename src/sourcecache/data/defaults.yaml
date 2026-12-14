@@ -110,6 +110,7 @@ sources:
     paths: ['*/ip/*', '*/autnum/*']
     ttl: 7d
     negative_ttl: 1h
+    stall: 8s                         # they answer within a second or two; tools wait about 20 s
     validate: rdap
     limits: {concurrency: 3, interval: 150ms}
     host_limits:
@@ -120,6 +121,7 @@ sources:
     paths: ['*/domain/*', '*/entity/*', '*/nameserver/*', '*/domains*', '*/entities*', '*/nameservers*', '*/help']
     ttl: 3d
     min_ttl: 3d
+    stall: 8s
     negative_ttl: 1h                  # dnschecker treats an unregistered domain as a takeover risk
     validate: rdap
     limits: {concurrency: 3, interval: 150ms}
@@ -136,6 +138,7 @@ sources:
   # ---------------------------------------------------------------- DNS over HTTPS
   - name: doh                         # domainfinder, dnschecker, mailchecker (--dns doh and fallbacks)
     hosts: [dns.google, cloudflare-dns.com]
+    stall: 4s
     paths: ['/resolve*', '/dns-query*']
     ttl: 1d                           # each answer lives no longer than its records' TTL
     negative_ttl: 5m                  # NXDOMAIN / NODATA: SOA minimum, at most this

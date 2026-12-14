@@ -259,7 +259,8 @@ class CacheService:
                 r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                             req.body, limits, self._rate_limit_check(source, req),
                                                       source=source.name if source else None,
-                                                      not_found=source.negative_status if source else ())
+                                                      not_found=source.negative_status if source else (),
+                                                      stall=source.stall if source else None)
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -307,7 +308,8 @@ class CacheService:
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                                       req.body, limits, self._rate_limit_check(source, req),
                                                       source=source.name if source else None,
-                                                      not_found=source.negative_status if source else ())
+                                                      not_found=source.negative_status if source else (),
+                                                      stall=source.stall if source else None)
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
 

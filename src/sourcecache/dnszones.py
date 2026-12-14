@@ -17,6 +17,7 @@ the ordinary resolver instead, so a tool never gets less than it would without s
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import socket
@@ -46,6 +47,7 @@ ORDINARY = "dns_lookup"  # names outside the zones
 PAYLOAD = 1232  # EDNS UDP size that is not fragmented on the way
 SERVERS_TTL = 3600.0
 FORWARD_TIMEOUT = 8.0
+RESEND = 2.0
 FAILURES_BEFORE_PAUSE = 2  # questions in a row a zone's servers failed
 PAUSE = 60.0  # then the ordinary resolver answers at once for this long
 NEGATIVE_MAX = 3 * 3600.0  # RFC 2308: "no such name" for at most three hours
@@ -400,12 +402,15 @@ class DnsServer:
         with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.setblocking(False)
             await loop.sock_connect(s, (host, port))
-            await loop.sock_sendall(s, wire)
             async with asyncio.timeout(FORWARD_TIMEOUT):
                 while True:
-                    data = await loop.sock_recv(s, 65535)
-                    if data[:2] == wire[:2]:
-                        return data
+                    await loop.sock_sendall(s, wire)  # again every 2 s: a packet can get lost
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(RESEND):
+                            while True:
+                                data = await loop.sock_recv(s, 65535)
+                                if data[:2] == wire[:2]:
+                                    return data
 
 
 class _Udp(asyncio.DatagramProtocol):
