@@ -77,3 +77,16 @@ def test_cymru_over_dns_over_https(live):
         paused = live.app.service.zones._paused  # or after failing earlier in this run
         assert failed or paused, "answered by the DoH service although Team Cymru's servers did not fail"
         pytest.skip("Team Cymru's servers did not answer; the DoH service did")
+
+
+def test_ordinary_names_match_the_resolver_and_are_cached(live):
+    live.call(live.app.store.purge(source="dns_lookup"))
+    names = [("iana.org", "NS"), ("iana.org", "SOA"), ("example.com", "MX"), ("no-such-name-zz9x.iana.org", "A")]
+    got = {q: ask(live, *q) for q in names}
+    hits = live.stats()["sources"]["dns_lookup"]["hits"]
+    for q in names:
+        again = ask(live, *q, tcp=True)
+        assert again.rcode() == got[q].rcode() and len(again.answer) == len(got[q].answer), q
+    assert live.stats()["sources"]["dns_lookup"]["hits"] - hits >= 3  # one may have had a very short TTL
+    assert values(got["iana.org", "NS"].answer[-1]) == values(dns.resolver.resolve("iana.org", "NS"))
+    assert got["no-such-name-zz9x.iana.org", "A"].rcode() == dns.rcode.NXDOMAIN

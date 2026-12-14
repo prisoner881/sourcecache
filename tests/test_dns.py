@@ -6,6 +6,7 @@ import contextlib
 import struct
 
 import dns.asyncquery
+import dns.edns
 import dns.flags
 import dns.message
 import dns.rcode
@@ -121,16 +122,57 @@ def test_the_ttl_counts_down_and_is_kept(tmp_path, upstream):
     run(t())
 
 
-def test_other_names_go_to_the_resolver_unchanged(tmp_path, upstream):
+def test_other_names_go_to_the_resolver_once_and_are_cached(tmp_path, upstream):
     async def t():
         async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, zone, resolver):
             for tcp in (False, True):
                 assert text(await ask("example.com", tcp=tcp)) == "from the resolver"
-                assert text(await ask("notasn.cymru.com", tcp=tcp)) == "from the resolver"  # a like-named neighbour
-            assert zone.asked == [] and [(n, tcp, rd) for _, n, tcp, rd in resolver.asked] == [
-                ("example.com", False, True), ("notasn.cymru.com", False, True),
-                ("example.com", True, True), ("notasn.cymru.com", True, True)]
-            assert "dns" not in (await app.service.stats())["sources"]
+                assert text(await ask("NOTASN.cymru.com", tcp=tcp)) == "from the resolver"  # a like-named neighbour
+            assert zone.asked == [] and [(n, rd) for _, n, _, rd in resolver.asked] == [
+                ("example.com", True), ("notasn.cymru.com", True)]
+            st = (await app.service.stats())["sources"]
+            assert "dns" not in st and st["dns_lookup"]["hits"] == 2
+
+    run(t())
+
+
+def test_ordinary_answers_live_as_long_as_their_records(tmp_path, upstream):
+    """Not the 1-day floor; "no such name" for the SOA's time; failures not at all."""
+    def resolver_answer(q, c, tcp):
+        name = q.question[0].name.to_text(True)
+        if name == "gone.test":
+            r = rcode(q, dns.rcode.NXDOMAIN, aa=False)
+            r.authority.append(dns.rrset.from_text("test.", 60, "IN", "SOA", "ns. host. 1 2 3 4 60"))
+            return r
+        if name == "broken.test":
+            return rcode(q, dns.rcode.SERVFAIL, aa=False)
+        return txt(q, ttl=1, flags=0)
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q), resolver_answer) as (app, _, ask, _z, resolver):
+            count = lambda n: sum(x[1] == n for x in resolver.asked)
+            await ask("short.test"), await ask("short.test")
+            assert count("short.test") == 1
+            await asyncio.sleep(1.1)
+            await ask("short.test")
+            assert count("short.test") == 2
+            for _ in range(2):
+                assert (await ask("gone.test")).rcode() == dns.rcode.NXDOMAIN
+                assert (await ask("broken.test")).rcode() == dns.rcode.SERVFAIL
+            assert count("gone.test") == 1 and count("broken.test") == 2
+
+    run(t())
+
+
+def test_questions_that_differ_are_not_mixed_up(tmp_path, upstream):
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, _z, resolver):
+            ecs = dns.edns.ECSOption("192.0.2.0", 24)
+            await ask("a.test"), await ask("a.test", want_dnssec=True)
+            assert len(resolver.asked) == 2  # DNSSEC records wanted: another answer
+            await ask("a.test", use_edns=0, options=[ecs]), await ask("a.test", use_edns=0, options=[ecs])
+            await ask("a.test", flags=0)  # no recursion wanted
+            assert len(resolver.asked) == 5  # relayed each time, never cached
 
     run(t())
 

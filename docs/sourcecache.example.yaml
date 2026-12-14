@@ -37,8 +37,6 @@ outbound:
     enforce: true
   default_cooldown: 60s
 
-passthrough: direct             # or reject: refuse CONNECTs to hosts no source covers
-
 whois:
   # One listener per WHOIS server; point the server's name at the listener's
   # address with /etc/hosts or hostAliases.

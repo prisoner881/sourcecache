@@ -176,17 +176,17 @@ class Config:
     host_backoff_max: float = 86400.0  # doubling each time it happens again, up to this
     default_limits: Limits = field(default_factory=Limits)
 
-    passthrough: str = "direct"  # direct | reject: CONNECTs to hosts that are not cached
     user_agent: str | None = None  # every source's user_agent unless it sets its own
     sources: list[Source] = field(default_factory=list)
 
     dns_listeners: list[tuple[str, int]] = field(default_factory=list)
     dns_forward: tuple[str, int] | None = None  # None: the system's resolver (/etc/resolv.conf)
     dns_timeout: float = 1.0
+    dns_max_ttl: float = 7 * 86400.0  # ordinary names, through the listener: their records' TTL, at most this
     dns_zones: list[DnsZone] = field(default_factory=list)
 
     whois_listeners: list[WhoisListener] = field(default_factory=list)
-    whois_ttl: float = 86400.0
+    whois_ttl: float = 7 * 86400.0
     whois_negative_ttl: float = 3600.0
     whois_timeout: float = 30.0
     whois_limits: Limits = field(default_factory=lambda: Limits(concurrency=1, interval=1.0))
@@ -208,6 +208,13 @@ class Config:
         """Whether CONNECTs to this host are decrypted and handled by the cache."""
         host = host.lower()
         return any(s.matches_host(host) for s in self.sources)
+
+    def is_source_request(self, host: str, path: str) -> bool:
+        """Whether a request may be answered at all. On a host a source names, any path (unlisted ones
+        are not cached). A host only a pattern matches (RDAP servers) might be someone's website:
+        there, only the source's own paths."""
+        host = host.lower().rstrip(".")
+        return self.source_for(host, path) is not None or any(host in s.hosts for s in self.sources)
 
     def limits_for(self, source: Source | None, host: str) -> Limits:
         return source.limits_for(host) if source else self.default_limits
@@ -382,9 +389,9 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.host_backoff_max = duration(out.get("host_backoff_max", "1d"), "outbound.host_backoff_max")
     c.default_limits = Limits.parse(out.get("default_limits"))
 
-    c.passthrough = str(merged.get("passthrough", "direct"))
-    if c.passthrough not in ("direct", "reject"):
-        raise ConfigError("passthrough: 'direct' or 'reject'")
+    if str(merged.get("passthrough", "reject")) != "reject":
+        raise ConfigError("passthrough: no longer available. sourcecache serves sources only and never relays "
+                          "other requests (such as to target websites); remove the setting")
 
     c.sources = [_parse_source(s, c.default_limits, c.max_ttl) for s in source_raws]
     ua = merged.get("user_agent")
@@ -399,6 +406,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     if d.get("forward"):
         c.dns_forward = _address(d["forward"], "dns.forward")
     c.dns_timeout = duration(d.get("timeout", "1s"), "dns.timeout")
+    c.dns_max_ttl = min(duration(d.get("max_ttl", "7d"), "dns.max_ttl"), c.max_ttl)
     c.dns_zones = []
     for z in d.get("zones", []) or []:
         if not z.get("name") or not z.get("zones"):
@@ -416,7 +424,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         if "listen" not in li or "server" not in li:
             raise ConfigError(f"whois.listeners: each needs 'listen' and 'server' ({li!r})")
         c.whois_listeners.append(WhoisListener(host_port(li["listen"]), str(li["server"]).lower()))
-    c.whois_ttl = min(duration(w.get("ttl", "1d"), "whois.ttl"), c.max_ttl)
+    c.whois_ttl = min(duration(w.get("ttl", "7d"), "whois.ttl"), c.max_ttl)
     c.whois_negative_ttl = min(duration(w.get("negative_ttl", "1h"), "whois.negative_ttl"), c.whois_ttl)
     c.whois_timeout = duration(w.get("timeout", "30s"), "whois.timeout")
     c.whois_limits = Limits.parse(w.get("limits"), Limits(concurrency=1, interval=1.0))

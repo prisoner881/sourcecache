@@ -4,8 +4,8 @@ requests to the cached hosts, and only those.
 The CA's key stays on the sourcecache host (mode 0600). Per-host certificates
 are issued in memory, valid for 7 days, and renewed a day before they expire.
 Tools trust the CA through SSL_CERT_FILE / REQUESTS_CA_BUNDLE (see
-``sourcecache trust-bundle``). Hosts that no source covers are tunnelled
-untouched, so the certificates of everything else stay real.
+``sourcecache trust-bundle``). Hosts that no source covers are refused, so
+no certificate is ever issued for them.
 """
 
 from __future__ import annotations

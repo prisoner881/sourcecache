@@ -77,7 +77,7 @@ SF = structurefinder, DF = domainfinder, DC = dnschecker, MC = mailchecker, HM =
 
 ## Not suitable for caching
 
-Traffic to the targets themselves: website fetches, MTA-STS and BIMI files, TLS handshakes, Hypermass service probes and dnschecker's direct nameserver queries. These must come from the tool's own address and give live answers, and they are tunnelled untouched.
+Traffic to the targets themselves: website fetches, MTA-STS and BIMI files, TLS handshakes, Hypermass service probes and dnschecker's direct nameserver queries. These must come from the tool's own address and give live answers. They must never pass through sourcecache, which refuses them. (Hypermass sends them through its own active proxy, an unrelated thing.)
 
 domainfinder's direct connection to crt.sh's PostgreSQL database (port 5432) is not HTTP and is not intercepted. sourcecache uses that database itself to answer crt.sh web-API searches when it can (see the README), so tools that only use the web API get the same benefit.
 

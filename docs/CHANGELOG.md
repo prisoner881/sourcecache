@@ -2,6 +2,14 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.9.0 — 2026-12-14
+
+- **Sources only.** Requests for anything that is not a source are refused, never relayed: CONNECTs get a 403, plain-HTTP requests a closed connection. They are logged and counted as `(refused)`. Until now target websites were tunnelled through when a tool sent everything to the proxy. `passthrough` is gone; `passthrough: direct` is an error.
+- **RDAP servers are matched by whole labels** (`rdap.*`, `*.rdap.*`, …) and only for RDAP paths. `*rdap*` also matched ordinary websites (cardapplication.com).
+- **DNS cache for ordinary names** through the DNS listener: answers are kept for their records' TTL (at most `dns.max_ttl`, 7 days; "no such name" at most 3 hours). Only the ordinary resolver is asked.
+- **Longer lifetimes**, as in domainfinder's own cache: domain RDAP 3 days (was 1); GLEIF, SEC lookups and WHOIS 7 days (were 1), even when the source states less. "Not found" stays at 1 hour.
+- When the ordinary resolver does not answer, the listener says so after one wait instead of two.
+
 ## 0.8.4 — 2026-12-14
 
 - rdap.org's "No RDAP service is available" (a 404 for every domain of a TLD without RDAP, such as .de or .cn) is kept as long as other RDAP answers, not for the one hour a "not found" is. It says nothing about the domain itself. domainfinder asks rdap.org about 3,900 such questions a day.

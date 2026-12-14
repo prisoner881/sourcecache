@@ -58,6 +58,8 @@ def cmd_env(args) -> int:
     host, port = c.proxy_listen
     host = "127.0.0.1" if host in ("0.0.0.0", "") else ("[::1]" if host == "::" else host)
     bundle = args.bundle or "<path written by 'sourcecache trust-bundle -o'>"
+    print("# Only for a process that asks nothing but sources: sourcecache refuses every other host,")
+    print("# above all target websites. Otherwise give these to the tool's source requests alone.")
     print(f"export HTTPS_PROXY=http://{host}:{port}")
     print(f"export HTTP_PROXY=http://{host}:{port}")
     print(f"export SSL_CERT_FILE={bundle}         # httpx tools and hypermass")

@@ -48,7 +48,7 @@ def run(tmp_path, rows, before=None):
 def test_import_applies_sourcecache_rules(tmp_path):
     rows = [
         ("GET https://rdap.arin.net/registry/ip/8.8.8.8", NOW - 2 * DAY, resp(200, RDAP)),          # rdap_ip 7d: kept
-        ("GET https://rdap.verisign.com/com/v1/domain/old.com", NOW - 2 * DAY, resp(200, RDAP)),    # rdap_domain 1d: expired
+        ("GET https://rdap.verisign.com/com/v1/domain/old.com", NOW - 4 * DAY, resp(200, RDAP)),    # rdap_domain 3d: expired
         ("GET https://rdap.verisign.com/com/v1/domain/new.com", NOW - HOUR, resp(200, RDAP)),
         ("GET https://rdap.org/domain/x.com", NOW - HOUR,
          {"status": 302, "url": "", "text": "", "headers": {"location": "https://rdap.verisign.com/com/v1/domain/x.com"}}),

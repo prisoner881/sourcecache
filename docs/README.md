@@ -1,6 +1,6 @@
 # sourcecache
 
-A shared cache for the rate-limited public sources used by structurefinder, domainfinder, dnschecker, mailchecker and hypermass. The tools reach it through proxy settings or hostname overrides, with no code changes.
+A shared cache for the rate-limited public sources used by structurefinder, domainfinder, dnschecker, mailchecker and hypermass. It serves **sources only**: it never fetches, relays or caches the websites of the domains being examined.
 
 sourcecache answers repeated questions from its cache and spreads the rest across a list of outbound network interfaces. It caches every source the tools use without an API key: crt.sh, RDAP, WHOIS, GLEIF, IANA, DNS over HTTPS, SEC, Wikidata and 20 more ([SOURCES.md](SOURCES.md)).
 
@@ -12,7 +12,7 @@ flowchart LR
     py[structurefinder<br/>domainfinder<br/>dnschecker<br/>mailchecker]
     hm[hypermass]
   end
-  py -- HTTPS_PROXY --> proxy
+  py -- source requests only --> proxy
   hm -- hostname overrides --> tls
   hm -- hostname overrides --> whois
   subgraph sc[sourcecache]
@@ -28,7 +28,7 @@ flowchart LR
   cache -- miss --> pool
   pool --> i1[interface 1] & i2[interface 2] & i3[interface n]
   i1 & i2 & i3 --> src[public sources]
-  proxy -. other hosts, tunnelled untouched .-> targets[everything else]
+  proxy -. refused .-x targets[target websites, everything else]
 ```
 
 ## Install
@@ -62,7 +62,9 @@ sourcecache serve
 
 ## Pointing the tools at it
 
-**The four Python tools (proxy settings).** `sourcecache env --bundle <path>` prints these:
+**Sources only.** sourcecache refuses every host that is not a source: a CONNECT gets a 403, a plain-HTTP request gets a closed connection (so that no refusal can be mistaken for the site's answer), and the host is logged once and counted as `(refused)` in `sourcecache stats`. Fetching a target's own website is active collection; it has nothing to do with sourcecache. Keyed sources are refused too, and go out directly.
+
+**The four Python tools.** They fetch target websites as well as sources, so do not set proxy variables for the whole tool: its website checks would fail. Only the tool's source requests may be given the proxy, which needs a setting in each tool (not there yet, see [HANDOFF.md](HANDOFF.md)). For a process that asks nothing but sources, `sourcecache env --bundle <path>` prints:
 
 ```bash
 export HTTPS_PROXY=http://sourcecache-host:3128
@@ -70,8 +72,6 @@ export HTTP_PROXY=http://sourcecache-host:3128
 export SSL_CERT_FILE=/path/to/trust-bundle.pem        # domainfinder, dnschecker, mailchecker (httpx)
 export REQUESTS_CA_BUNDLE=/path/to/trust-bundle.pem   # structurefinder (requests ignores SSL_CERT_FILE)
 ```
-
-Only the cached hosts are decrypted. Every other connection (target websites, mail servers, TLS checks) is tunnelled byte for byte, so dnschecker and mailchecker still see the targets' real certificates. Tunnelled traffic leaves from the sourcecache host's default route, not through the balanced interfaces. With `passthrough: reject`, sourcecache refuses those connections instead.
 
 **hypermass (hostname overrides).** Don't set proxy variables for hypermass: its probe and crawl clients follow them too, and target probes must not go through a proxy. Instead, map the cached hostnames to the TLS listener with Kubernetes `hostAliases` (or `/etc/hosts`), and set `SSL_CERT_FILE` to the trust bundle. The listener picks the certificate from SNI and the upstream from the Host header. hypermass's RDAP plugin skips certificate checks (`InsecureSkipVerify`), so it needs no bundle.
 
@@ -82,7 +82,7 @@ hostAliases:
                 api.hackertarget.com, index.commoncrawl.org, grep.app, ip.thc.org, rapiddns.io, dnshistory.org]
 ```
 
-`sourcecache sources` lists every cached host. RDAP registry hosts (`rdap.verisign.com`, `rdap.arin.net`, …) are matched by the `*rdap*` pattern. With hostname overrides, each one hypermass uses must be listed.
+`sourcecache sources` lists every cached host. RDAP registry hosts (`rdap.verisign.com`, `rdap.arin.net`, …) are matched by patterns (`rdap.*`, `*.rdap.*`, …) and only for RDAP paths. With hostname overrides, each one hypermass uses must be listed.
 
 **WHOIS (port 43).** WHOIS ignores proxy settings and doesn't name the server in the query. So each `whois.listeners` entry stands in for one server, on an address of its own: point the server's name at that address. Servers without a listener are asked directly and aren't cached.
 
@@ -91,9 +91,11 @@ hostAliases:
 Some DNS zones are really databases. For the zones under `dns.zones` (Team Cymru's IP-to-network lookups, `asn.cymru.com`) sourcecache asks the zone's own name servers directly, from the outbound interfaces in turn, and caches the answers for their records' TTL. A public resolver would ask from its own address. Two ways in:
 
 - **DNS over HTTPS** through the proxy: nothing to set up. `dnschecker --dns doh` with the variables from `sourcecache env` uses it.
-- **A DNS listener** (UDP and TCP): set `dns.listeners` and point the tool's resolver at it. Questions outside the zones are relayed unchanged to `dns.forward` (default: the system's resolver) and are not cached. Tools' `--resolver` options take an address without a port, so this needs port 53, which Linux reserves for root: see `net.ipv4.ip_unprivileged_port_start`. Use an address such as `127.0.0.2:53`; systemd-resolved already has `127.0.0.53:53`. Do not listen on an address others can reach: it would be an open resolver.
+- **A DNS listener** (UDP and TCP): set `dns.listeners` and point the tool's resolver at it. All other questions are asked at `dns.forward` (default: the system's resolver) and cached too, see below. Tools' `--resolver` options take an address without a port, so this needs port 53, which Linux reserves for root: see `net.ipv4.ip_unprivileged_port_start`. Use an address such as `127.0.0.2:53`; systemd-resolved already has `127.0.0.53:53`. Do not listen on an address others can reach: it would be an open resolver.
 
 If a zone's servers do not answer, refuse or fail, the question goes to the ordinary resolver.
+
+**Ordinary names.** The listener also caches answers for all other names, for exactly their records' TTL (at most `dns.max_ttl`, default `7d`; no 1-day floor). "No such name" is kept for the zone's negative TTL, at most 3 hours; failures are not kept. sourcecache asks only the ordinary resolver for them, never the domain's own name servers. Questions with a client subnet, without recursion, or of an unusual kind are relayed and not cached.
 
 ## Outbound interfaces
 
@@ -118,7 +120,7 @@ At start-up, `serve` asks `public_ip_check.url` which public address each interf
 
 - **Lifetime.** An answer is stored for the shortest of: the source's `ttl` (`negative_ttl` for "not found"), the TTL the answer states (`Cache-Control: max-age`/`s-maxage`, `Expires`, or DNS record TTLs), and `cache.max_ttl` (at most 30 days). A stated TTL counts as at least `cache.min_ttl` (default `1d`; a source's `min_ttl` overrides it), so a CDN's `max-age=13` cannot shrink a 1-day source to seconds. The floor never lengthens a lifetime past the source's own `ttl`/`negative_ttl`. It is **never** served after that, even when the source is down, and the pruner deletes it within `cache.prune_interval`.
 - **What is stored.** GET answers with status 200, redirects and "not found" answers (404/410, and Entra's 400 for unknown tenants), after a per-source check. crt.sh must return a JSON array, RDAP a valid record, DoH a NOERROR or NXDOMAIN answer, and HackerTarget's quota messages are refused. 429s, 5xx errors, timeouts and rate-limit replies are never stored.
-- **Not cached.** Requests with credentials (Authorization, Cookie or API-key headers; `key`, `apikey`, `token` and similar query parameters), Range requests, methods other than GET, and paths no source covers on a cached host. They are still sent through the balanced interfaces. DoH POSTs are the one cached POST: keyed on the query, with the message ID ignored.
+- **Not cached.** Requests with credentials (Authorization, Cookie or API-key headers; `key`, `apikey`, `token` and similar query parameters), Range requests, methods other than GET, and paths no source covers on a host a source names. They are still sent through the balanced interfaces. DoH POSTs are the one cached POST: keyed on the query, with the message ID ignored.
 - **Keys.** The normalised URL: lower-case host, default port dropped, query parameters sorted, headers ignored. `?q=x&output=json` and `?output=json&q=x` are the same request.
 - **Merging.** Identical requests in flight share one upstream fetch. A fetch carries on after the tool gives up (mailchecker waits only 20 s for crt.sh), so the next attempt is a hit.
 - **Response headers.** `X-Source-Cache: HIT|MISS|SHARED|BYPASS|ERROR; source=<name>`, plus `Age` on hits.

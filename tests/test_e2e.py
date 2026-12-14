@@ -247,15 +247,14 @@ def test_doh_post_is_cached_and_answers_carry_the_callers_id(tmp_path, upstream)
     run(t())
 
 
-def test_unreachable_plain_http_site_fails_like_a_direct_connection(tmp_path, upstream):
-    """No made-up 502 for an uncached site that cannot be reached: the connection just closes."""
+def test_plain_http_to_other_hosts_is_never_relayed(tmp_path, upstream):
+    """A target's website: no request leaves, and no made-up answer that would look like a live site."""
     async def t():
         async with running(tmp_path, upstream) as (app, c, *_):
-            dead = f"http://127.0.0.1:{free_port()}/"  # nothing listens there
             with pytest.raises(httpx.TransportError):
-                await c.get(dead)
-            r = await c.get(f"http://127.0.0.1:{upstream.port}/plain-ok")  # the proxy still works
-            assert r.status_code in (200, 404)
+                await c.get(f"http://127.0.0.1:{upstream.port}/target-page")
+            assert not upstream.addresses("target-page")
+            assert (await app.service.stats())["sources"]["(refused)"]["requests"] == 1
 
     run(t())
 
@@ -374,23 +373,32 @@ def test_plain_http_sources(tmp_path, upstream):
     run(t())
 
 
-def test_other_hosts_are_tunnelled_untouched(tmp_path, upstream):
-    async def echo(reader, writer):
-        writer.write(await reader.read(100))
-        await writer.drain()
-        writer.close()
+def test_connections_to_other_hosts_are_refused(tmp_path, upstream):
+    reached = []
 
     async def t():
-        srv = await asyncio.start_server(echo, "127.0.0.1", 0)
+        srv = await asyncio.start_server(lambda r, w: (reached.append(1), w.close()), "127.0.0.1", 0)
         port = srv.sockets[0].getsockname()[1]
-        async with running(tmp_path, upstream) as (app, c, ports, _):
-            r, w = await asyncio.open_connection("127.0.0.1", ports["proxy"])
-            w.write(f"CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
-            assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
-            w.write(b"ping")
-            assert await r.read(100) == b"ping"
-            w.close()
+        async with running(tmp_path, upstream) as (app, c, *_):
+            with pytest.raises(httpx.ProxyError):
+                await c.get(f"https://127.0.0.1:{port}/")
+            assert (await c.get("https://crt.sh/?q=still&output=json")).status_code == 200  # sources still work
         srv.close()
+
+    run(t())
+    assert reached == []
+
+
+def test_a_website_on_an_rdap_like_name_is_refused(tmp_path, upstream):
+    """Only a pattern matches rdap.target.test, so only RDAP paths are a source there."""
+    extra = {"upstream_override": {"rdap.target.test": f"http://127.0.0.1:{upstream.port}"}}
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            for scheme in ("https", "http"):
+                with pytest.raises(httpx.TransportError):
+                    await c.get(f"{scheme}://rdap.target.test/about-us")
+            assert not upstream.addresses("about-us")
 
     run(t())
 

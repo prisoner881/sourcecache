@@ -2,9 +2,9 @@
 
 * Proxy listener (``listen.proxy``): an HTTP proxy for ``HTTPS_PROXY`` /
   ``HTTP_PROXY``. CONNECTs to cached hosts are decrypted with a certificate from
-  the private CA and answered by the cache; CONNECTs to every other host are
-  tunnelled untouched (or refused, with ``passthrough: reject``). Plain-HTTP
-  requests to cached hosts are answered by the cache too.
+  the private CA and answered by the cache. Plain-HTTP requests to cached hosts
+  are answered by the cache too. Every other host is refused, never relayed: a
+  tool's requests to its targets' own websites must not pass through here.
 * TLS listener (``listen.tls``): for tools redirected with hostname overrides
   (/etc/hosts, Kubernetes hostAliases) instead of proxy settings. The
   certificate is chosen from the client's SNI and the upstream host from the
@@ -18,8 +18,6 @@ import logging
 import ssl
 from urllib.parse import urlsplit
 
-import httpx
-
 from . import httpio
 from .certs import Authority
 from .config import Config
@@ -27,7 +25,7 @@ from .service import CacheService, ClientRequest
 
 log = logging.getLogger(__name__)
 
-TUNNEL_IDLE = 600.0
+REFUSED = "(refused)"  # in the statistics: requests that were not for a source
 
 
 def _split_target(target: str) -> tuple[str, str]:
@@ -52,8 +50,7 @@ class ProxyServer:
         self.service = service
         self.ca = authority
         self.servers: list[asyncio.base_events.Server] = []
-        self._direct = httpx.AsyncClient(trust_env=False, follow_redirects=False,
-                                         timeout=httpx.Timeout(config.read_timeout, connect=config.connect_timeout))
+        self._refused_hosts: set[str] = set()
 
     async def start(self) -> None:
         if self.config.proxy_listen:
@@ -69,7 +66,15 @@ class ProxyServer:
 
     async def close(self) -> None:
         await httpio.stop_servers(self.servers)
-        await self._direct.aclose()
+
+    def _refuse(self, host: str) -> None:
+        """Count a request for something that is not a source; log each host once."""
+        mm = self.service.m(REFUSED)
+        mm.requests += 1
+        mm.errors += 1
+        if host not in self._refused_hosts and len(self._refused_hosts) < 10_000:
+            self._refused_hosts.add(host)
+            log.warning("refused %s: not a source. Send only source requests through sourcecache", host)
 
     # -- proxy listener ----------------------------------------------------------------
     async def _proxy_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -101,35 +106,27 @@ class ProxyServer:
             await writer.start_tls(self.ca.context_for(host))
             await self._serve(reader, writer, "https", host, port, fixed_host=True)
             return
-        if self.config.passthrough == "reject":
-            await httpio.simple(writer, 403, f"sourcecache: {host} is not a cached source\n")
-            return
-        try:
-            up_reader, up_writer = await asyncio.wait_for(asyncio.open_connection(host, port),
-                                                          self.config.connect_timeout)
-        except (OSError, TimeoutError) as e:
-            await httpio.simple(writer, 502, f"sourcecache: cannot reach {host}:{port} ({type(e).__name__})\n")
-            return
-        writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        await writer.drain()
-        await _pipe_both(reader, writer, up_reader, up_writer)
+        self._refuse(host)
+        await httpio.simple(writer, 403, f"sourcecache: {host} is not a source\n")
 
     async def _plain_http(self, head: httpio.RequestHead, reader, writer) -> None:
-        """Absolute-form requests (HTTP_PROXY): one request per loop turn, keep-alive."""
+        """Absolute-form requests (HTTP_PROXY): one request per loop turn, keep-alive.
+
+        A request that is not for a source gets no answer, only a closed connection: a 403 from
+        here would look like the site's own, and tools take any HTTP status as a live site.
+        """
         while head is not None:
             parts = urlsplit(head.target)
             host = (parts.hostname or "").lower()
             body = await httpio.read_body(reader, writer, head)
-            if self.config.intercepts(host):
+            if self.config.is_source_request(host, parts.path or "/"):
                 req = ClientRequest(head.method, "http", host, parts.port, parts.path or "/", parts.query,
                                     head.headers, body)
                 ans = await self.service.handle(req)
                 await httpio.write_response(writer, ans.status, ans.headers, ans.body, reason=ans.reason,
                                             keep_alive=head.keep_alive, head_only=head.method == "HEAD")
-            elif self.config.passthrough == "reject":
-                await httpio.simple(writer, 403, f"sourcecache: {host} is not a cached source\n",
-                                    keep_alive=head.keep_alive)
-            elif not await self._direct_http(head, body, writer):
+            else:
+                self._refuse(host)
                 return
             if not head.keep_alive:
                 return
@@ -137,26 +134,6 @@ class ProxyServer:
             if head is not None and not head.target.lower().startswith("http://"):
                 await httpio.simple(writer, 400, "sourcecache: expected an absolute http:// URL\n")
                 return
-
-    async def _direct_http(self, head: httpio.RequestHead, body: bytes, writer) -> bool:
-        """Relay a request for an uncached plain-HTTP host. False: the connection was closed.
-
-        When the site cannot be reached, the client's connection is closed without an
-        answer, as a direct connection would fail. A made-up 502 would look like the
-        site's own answer: tools such as domainfinder take any HTTP status as a live site.
-        """
-        from .outbound import DROP_REQUEST, DROP_RESPONSE
-        hdrs = [(k, v) for k, v in head.headers if k.lower() not in DROP_REQUEST]
-        try:
-            r = await self._direct.request(head.method, head.target, headers=hdrs, content=body or None)
-        except httpx.HTTPError as e:
-            log.debug("pass-through %s %s: %s", head.method, head.target, type(e).__name__)
-            writer.close()
-            return False
-        out = [(k, v) for k, v in r.headers.multi_items() if k.lower() not in DROP_RESPONSE]
-        await httpio.write_response(writer, r.status_code, out, r.content, reason=r.reason_phrase,
-                                    keep_alive=head.keep_alive, head_only=head.method == "HEAD")
-        return True
 
     # -- decrypted requests (after CONNECT, or on the TLS listener) ---------------------
     async def _serve(self, reader, writer, scheme: str, host: str | None, port: int, fixed_host: bool) -> None:
@@ -181,6 +158,9 @@ class ProxyServer:
                 target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             path, query = _split_target(target)
             body = await httpio.read_body(reader, writer, head)
+            if not self.config.is_source_request(req_host, path):
+                self._refuse(req_host)
+                return
             req = ClientRequest(head.method, scheme, req_host, port, path, query, head.headers, body)
             ans = await self.service.handle(req)
             await httpio.write_response(writer, ans.status, ans.headers, ans.body, reason=ans.reason,
@@ -199,31 +179,6 @@ class ProxyServer:
             log.exception("TLS connection failed")
         finally:
             await _close(writer)
-
-
-async def _pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
-    try:
-        while True:
-            data = await asyncio.wait_for(src.read(65536), TUNNEL_IDLE)
-            if not data:
-                break
-            dst.write(data)
-            await dst.drain()
-    except (ConnectionError, TimeoutError, asyncio.IncompleteReadError):
-        pass
-    finally:
-        try:
-            if dst.can_write_eof():
-                dst.write_eof()
-        except (OSError, RuntimeError):
-            pass
-
-
-async def _pipe_both(cr, cw, ur, uw) -> None:
-    try:
-        await asyncio.gather(_pipe(cr, uw), _pipe(ur, cw))
-    finally:
-        await _close(uw)
 
 
 async def _try(coro) -> None:

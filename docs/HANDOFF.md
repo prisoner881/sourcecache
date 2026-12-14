@@ -1,6 +1,6 @@
 # sourcecache — Handoff
 
-As of 14 Dec 2026, version 0.8.4.
+As of 14 Dec 2026, version 0.9.0.
 
 ## Purpose and status
 
@@ -29,7 +29,7 @@ sourcecache is one process. The listeners feed a cache service, which calls an o
 
 | Module | Role |
 |---|---|
-| `proxy.py` | Proxy listener (`HTTPS_PROXY`): decrypts CONNECTs to cached hosts with the private CA and tunnels the rest untouched. Also the TLS listener for hostname overrides (certificate from SNI, upstream from Host). |
+| `proxy.py` | Proxy listener (`HTTPS_PROXY`): decrypts CONNECTs to cached hosts with the private CA and refuses the rest. Also the TLS listener for hostname overrides (certificate from SNI, upstream from Host). |
 | `whois.py` | Port-43 listeners, one per WHOIS server. Rate-limit texts count as a 429 and "no match" replies as negative answers. bgp.tools bulk queries are supported. |
 | `service.py` | Cache lookup, coalescing of identical in-flight requests, fetches that finish after the tool gives up, the TTL rule, and the pruner. |
 | `outbound.py` | One httpx client per interface (`local_address`, optional `SO_BINDTODEVICE`). Least-loaded / least-recently-used choice per upstream host, per-host-per-interface limits, rest after a 429 and failover, connection failover, start-up public IP check. |
@@ -61,7 +61,7 @@ sourcecache is one process. The listeners feed a cache service, which calls an o
 
 ## Open questions
 
-- [ ] **Where does sourcecache run, and where do the tools run?** If the Python tools run on other hosts, decide whether their tunnelled target traffic may leave from the sourcecache host, or whether an edge mode is needed. An edge would be a local sourcecache that forwards only cached hosts to the central one.
+- [ ] **Where does sourcecache run, and where do the tools run?** Target traffic never passes through it, so this only concerns source requests.
 - [x] Interfaces: 47 public IPs, all in 70.237.96.0/24. That multiplies limits counted per IP (HackerTarget), not limits or blocks per network.
 - [ ] DNS sources: Team Cymru is supported since 0.8.0. mailchecker's blocklists are not: their usage terms have to be checked first.
 - [ ] Confirm the starting limits in `defaults.yaml` against real 429 rates.
@@ -87,14 +87,15 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 
    | In domainfinder's cache | Entries | Here |
    |---|---|---|
-   | HTTP answers from sources | 107,380 | Yes, but kept for less time (domain RDAP 1 day here, 3 days there; GLEIF and SEC lookups 1 day here, 7 days there) |
-   | DNS answers | 639,570 | Only Team Cymru zones and DoH; ordinary DNS is forwarded uncached |
-   | Web pages of candidate domains | 39,839 | No, on purpose: these are the targets' own sites, not sources |
-   | WHOIS | 17,493 | Yes, through the listeners; 1 day here, 7 days there |
+   | HTTP answers from sources | 107,380 | Yes, kept as long |
+   | DNS answers | 639,570 | Yes, through the DNS listener (needs port 53). Not the questions domainfinder puts to a domain's own or its registry's name servers (31,127 of them) |
+   | Web pages of candidate domains | 39,839 | **Never** (owner, 14 Dec 2026): active collection from targets. sourcecache refuses such requests |
+   | WHOIS | 17,493 | Yes, through the listeners (need port 43); kept as long |
    | crt.sh database results | 1,143 | As web API searches, not as database queries |
    | HTTP answers from hosts not listed here | 153 | No (registrars' lookup services) |
 
    domainfinder also falls back to an expired answer when a fresh lookup fails, and shares registrar cooldowns between runs. Keyed (paid) sources are never cached here.
+   **Each Python tool needs a setting that sends only its source requests to sourcecache.** Proxy variables apply to the whole tool, websites included, and sourcecache refuses those. domainfinder already keeps two HTTP clients (`_client` for sources, `_web` for websites, `http.py`); only `_client` may get the proxy. The comparison tests in `tests/live/test_live.py` are skipped until then.
 4. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
 5. Under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, streaming of large answers.
 
@@ -114,9 +115,9 @@ How each tool reaches the cache:
 
 | Tool | HTTP client | Honours proxy settings | Trusts an added CA via |
 |---|---|---|---|
-| domainfinder | httpx, `trust_env=True` | Yes | `SSL_CERT_FILE` |
-| dnschecker, mailchecker | httpx | Yes | `SSL_CERT_FILE` |
-| structurefinder | `requests.Session` | Yes | `REQUESTS_CA_BUNDLE` |
+| domainfinder | httpx, `trust_env=True` | Yes, for websites too | `SSL_CERT_FILE` |
+| dnschecker, mailchecker | httpx | Yes, for websites too | `SSL_CERT_FILE` |
+| structurefinder | `requests.Session` | Yes, for every request | `REQUESTS_CA_BUNDLE` |
 | hypermass | Go `http.ProxyFromEnvironment` | Yes, but its probe clients do too, so use hostname overrides | `SSL_CERT_FILE` |
 
 The existing caches stay in front of sourcecache: domainfinder's SQLite cache (3–7 days), structurefinder's 24-hour cache directory, and hypermass's graph database, which stores derived assets rather than raw answers.

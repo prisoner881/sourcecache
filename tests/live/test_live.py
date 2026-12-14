@@ -118,12 +118,10 @@ def test_rdap_redirect_target_is_cached(live):
     miss_then_hit(live, r.headers["location"], "rdap_domain", 200)
 
 
-def test_uncached_host_is_tunnelled_with_its_real_certificate(live):
-    """Only the system CAs: a sourcecache certificate here would fail verification."""
-    with httpx.Client(proxy=live.proxy, verify=ssl.create_default_context(), timeout=60) as c:
-        r = c.get("https://www.example.com/")
-    assert r.status_code == 200
-    assert "x-source-cache" not in r.headers
+def test_target_websites_are_refused(live):
+    for url in ("https://www.example.com/", "http://www.example.com/"):
+        with pytest.raises(httpx.TransportError):
+            live.client.get(url)
 
 
 def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
@@ -142,6 +140,12 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
     for source, request, lifetime in rows:
         if source == "dns":  # follows its records' TTL, without the floor
             assert 1 <= lifetime <= max(z.ttl for z in live.config.dns_zones) + 1, (request, lifetime)
+            continue
+        if source == "dns_lookup":
+            assert 1 <= lifetime <= live.config.dns_max_ttl + 1, (request, lifetime)
+            continue
+        if source == "whois":
+            assert lifetime <= live.config.whois_ttl + 1, (request, lifetime)
             continue
         src = by_source[source]
         floor = src.min_ttl if src.min_ttl is not None else live.config.min_ttl
@@ -178,8 +182,9 @@ def test_stats(live):
 
 # The tool comparisons include a direct run, which leaves through the host's default route
 # (ens33 here, kept for other tools' testing). Scheduled runs turn them off.
-TOOLS_OFF = pytest.mark.skipif(os.environ.get("SOURCECACHE_TEST_TOOLS", "1") == "0",
-                               reason="tool comparisons off (SOURCECACHE_TEST_TOOLS=0)")
+# They are also written for tools that send everything through the proxy variables. sourcecache now
+# refuses target websites, so they wait until the tools can send their source requests alone.
+TOOLS_OFF = pytest.mark.skip(reason="the tools cannot send only their source requests through sourcecache yet")
 
 DNSCHECKER = Path(os.environ.get("SOURCECACHE_TEST_DNSCHECKER", Path.home() / "dnschecker/.venv/bin/dnschecker"))
 STABLE_CHECKS = ("domain", "delegation", "consistency", "caa", "mail", "takeover")

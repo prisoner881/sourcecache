@@ -46,14 +46,13 @@ outbound:
   host_backoff_max: 1d      #   doubling each time it happens again (reset when it answers), up to this
   default_limits: {concurrency: 4, interval: 0s}
 
-passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (direct) or refuse (reject)
-
 # user_agent: "Your Company you@example.com"   # replaces a missing or generic client User-Agent
 #   (curl, python-httpx, ...) for every source; a source's own user_agent wins. Set it in your
 #   local configuration: it usually holds a name and e-mail address.
 
 dns:
   listeners: []             # e.g. - 127.0.0.1:5353   (UDP and TCP); point a tool's resolver at it
+  max_ttl: 7d               # answers from the ordinary resolver are cached for their records' TTL, at most this
   # forward: 192.0.2.53     # where all other questions go; default: the system's resolver
   timeout: 1s               # per try (of 3) at a zone's server, then the ordinary resolver; answers take ~30 ms
   zones:                    # asked at their own servers, from every interface in turn, and cached
@@ -64,7 +63,7 @@ dns:
 
 whois:
   listeners: []             # e.g. - {listen: 127.10.0.43:43, server: whois.verisign-grs.com}
-  ttl: 1d
+  ttl: 7d
   negative_ttl: 1h
   timeout: 30s
   limits: {concurrency: 1, interval: 1s}
@@ -105,7 +104,9 @@ sources:
     limits: {concurrency: 2, interval: 0s}
 
   - name: rdap_ip                     # domainfinder, mailchecker, hypermass
-    hosts: &rdap_hosts [rdap.org, '*rdap*', pubapi.registry.google]
+    # Whole labels only: '*rdap*' also matched ordinary sites, such as boardapp.example
+    hosts: &rdap_hosts [rdap.org, 'rdap.*', '*.rdap.*', '*-rdap.*', 'rdap-*', rdapserver.net, pubapi.registry.google,
+                        ccrdap.twnic.tw, namerdap.systems, rdapanchor.com, rdapbase.com]
     paths: ['*/ip/*', '*/autnum/*']
     ttl: 7d
     negative_ttl: 1h
@@ -116,7 +117,9 @@ sources:
 
   - name: rdap_domain                 # all five tools (also entity and nameserver lookups)
     hosts: *rdap_hosts
-    ttl: 1d
+    paths: ['*/domain/*', '*/entity/*', '*/nameserver/*', '*/domains*', '*/entities*', '*/nameservers*', '*/help']
+    ttl: 3d
+    min_ttl: 3d
     negative_ttl: 1h                  # dnschecker treats an unregistered domain as a takeover risk
     validate: rdap
     limits: {concurrency: 3, interval: 150ms}
@@ -125,7 +128,8 @@ sources:
 
   - name: gleif                       # structurefinder, domainfinder, hypermass
     hosts: [api.gleif.org]
-    ttl: 1d
+    ttl: 7d
+    min_ttl: 7d
     validate: json
     limits: {concurrency: 1, interval: 1050ms}   # about 60 requests a minute
 
@@ -213,7 +217,8 @@ sources:
 
   - name: sec                         # structurefinder, domainfinder
     hosts: [www.sec.gov, data.sec.gov, efts.sec.gov]
-    ttl: 1d
+    ttl: 7d
+    min_ttl: 7d
     limits: {concurrency: 2, interval: 150ms}
 
   - name: wikidata                    # structurefinder, domainfinder

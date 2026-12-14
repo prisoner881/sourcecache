@@ -211,7 +211,11 @@ def test_user_agent_config():
 def test_min_ttl_config():
     c = config.parse({})
     assert c.min_ttl == 86400
-    assert all(s.min_ttl is None for s in c.sources)
+    # kept their full time whatever the source states, as domainfinder does
+    assert {s.name: s.min_ttl / 86400 for s in c.sources if s.min_ttl is not None} == {
+        "rdap_domain": 3, "gleif": 7, "sec": 7}
+    assert all(s.min_ttl == s.ttl for s in c.sources if s.min_ttl is not None)
+    assert c.whois_ttl == 7 * 86400
     c = config.parse({"cache": {"min_ttl": "0s"},
                       "sources": [{"name": "doh", "min_ttl": "5m"}]})
     assert c.min_ttl == 0
@@ -430,7 +434,7 @@ def test_retry_after_parsing():
 def test_sections_merge_key_by_key():
     c = config.parse({"whois": {"listeners": [{"listen": "127.0.0.1:4343", "server": "whois.example"}]}})
     assert c.whois_listeners and c.whois_rate_limit_patterns and c.whois_no_match_patterns
-    assert c.whois_ttl == 86400
+    assert c.whois_ttl == 7 * 86400
 
 
 def _echo_server(answer: bytes):
@@ -509,3 +513,17 @@ def test_no_rdap_service_for_a_tld_is_not_a_missing_domain():
     assert v.store and v.negative
     v = validate.check(rdap, 404, js, none, "rdap.verisign.com", "/com/v1/domain/example.com")  # only rdap.org says this
     assert v.store and v.negative
+
+
+def test_only_sources_are_answered():
+    c = config.parse({})
+    for host, path in [("rdap.verisign.com", "/com/v1/domain/example.com"), ("opensrs.rdap.tucows.com", "/domain/x.com"),
+                       ("rdap.arin.net", "/registry/ip/8.8.8.8"), ("rdap.arin.net", "/registry/entity/GOGL"),
+                       ("ccrdap.twnic.tw", "/tw/domain/x.tw"), ("crt.sh", "/anything"), ("rdap.org", "/")]:
+        assert c.intercepts(host) and c.is_source_request(host, path), host
+    for host in ("cardapplication.com", "fordapprenticeships.co.uk", "boardapp.example", "www.example.com"):
+        assert not c.intercepts(host), host  # ordinary sites, two of them once taken for RDAP servers
+    assert not c.is_source_request("rdap.example.com", "/")
+    with pytest.raises(config.ConfigError, match="sources only"):
+        config.parse({"passthrough": "direct"})
+    assert config.parse({"passthrough": "reject"})

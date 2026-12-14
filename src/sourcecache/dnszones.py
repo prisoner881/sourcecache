@@ -5,7 +5,9 @@ zone (``dns.zones``) sourcecache asks the zone's own name servers directly, from
 interfaces in turn, and caches the answer for its records' TTL. Two ways in:
 
 - ``dns.listeners``: a DNS server (UDP and TCP) to point a tool's resolver setting at. Questions
-  outside the zones are relayed unchanged to the system's resolver (``dns.forward``), uncached.
+  outside the zones are asked at the system's resolver (``dns.forward``) and cached for their
+  records' TTL ("no such name": the SOA's, at most 3 hours). sourcecache never asks the name
+  servers of ordinary names itself.
 - DNS over HTTPS through the proxy: questions below a zone are answered here instead.
 
 Whatever goes wrong with a zone (its servers do not answer, refuse, fail), the question goes to
@@ -22,6 +24,7 @@ import struct
 import time
 
 import dns.asyncresolver
+import dns.edns
 import dns.exception
 import dns.flags
 import dns.message
@@ -39,11 +42,13 @@ from .store import Entry
 log = logging.getLogger(__name__)
 
 SOURCE = "dns"
+ORDINARY = "dns_lookup"  # names outside the zones
 PAYLOAD = 1232  # EDNS UDP size that is not fragmented on the way
 SERVERS_TTL = 3600.0
 FORWARD_TIMEOUT = 8.0
 FAILURES_BEFORE_PAUSE = 2  # questions in a row a zone's servers failed
 PAUSE = 60.0  # then the ordinary resolver answers at once for this long
+NEGATIVE_MAX = 3 * 3600.0  # RFC 2308: "no such name" for at most three hours
 _NOT_LOOKUPS = {dns.rdatatype.ANY, dns.rdatatype.AXFR, dns.rdatatype.IXFR}
 
 
@@ -126,11 +131,67 @@ class DnsZones:
         stored = dns.message.from_wire(body)
         reply = dns.message.make_response(query, recursion_available=True, our_payload=PAYLOAD)
         reply.set_rcode(stored.rcode())
+        if stored.flags & dns.flags.AD and (query.flags & dns.flags.AD or query.ednsflags & dns.flags.DO):
+            reply.flags |= dns.flags.AD
         for mine, theirs in ((reply.answer, stored.answer), (reply.authority, stored.authority)):
             for rrset in theirs:
                 rrset.ttl = max(0, rrset.ttl - age)
                 mine.append(rrset)
         return reply
+
+    # -- ordinary names ------------------------------------------------------------------
+    async def ordinary(self, query: dns.message.Message, relay) -> dns.message.Message | None:
+        """The reply to a question outside the zones, from the cache or the ordinary resolver (asked with
+        ``relay(wire, tcp)``). None: not a plain lookup, to be relayed as it is."""
+        if query.opcode() != dns.opcode.QUERY or len(query.question) != 1 or not query.flags & dns.flags.RD:
+            return None
+        q = query.question[0]
+        if q.rdclass != dns.rdataclass.IN or q.rdtype in _NOT_LOOKUPS or any(
+                o.otype == dns.edns.OptionType.ECS for o in query.options):  # an answer for one client's network
+            return None
+        dnssec, cd = bool(query.ednsflags & dns.flags.DO), query.flags & dns.flags.CD
+        request = (f"dns:///{q.name.to_text(True).lower()}/{dns.rdatatype.to_text(q.rdtype)}"
+                   f"{'?dnssec' if dnssec else ''}{'?cd' if cd else ''}")
+        key = keys.dns_key(request)
+        mm = self.service.m(ORDINARY)
+        mm.requests += 1
+        try:
+            entry = await self.service.store.get(key)
+        except Exception:
+            log.exception("cache read failed; asking the resolver")
+            entry = None
+        if entry is not None:
+            mm.hits += 1
+            return self._reply(query, entry.body, int(entry.age))
+
+        async def fill() -> bytes:
+            mm.upstream += 1
+            ask = dns.message.make_query(q.name, q.rdtype, use_edns=0, payload=PAYLOAD, want_dnssec=dnssec,
+                                         flags=dns.flags.RD | dns.flags.AD | cd)
+            wire = ask.to_wire()
+            body = await relay(wire, False)
+            got = dns.message.from_wire(body, raise_on_truncation=False, ignore_trailing=True)
+            if got.flags & dns.flags.TC:
+                body = await relay(wire, True)
+                got = dns.message.from_wire(body)
+            if not ask.is_response(got):
+                raise UpstreamError("the resolver's reply does not match the question")
+            info = ttlmod.from_dns_wire(body)
+            life = min(info.ttl or 0.0, self.config.dns_max_ttl, NEGATIVE_MAX if info.negative else float("inf"))
+            if not info.ok or life < 1:
+                mm.not_stored[info.reason or "no TTL"] += 1
+                return body
+            now = time.time()
+            try:
+                await self.service.store.put(Entry(
+                    key=key, source=ORDINARY, host="", request=request, status=200, headers=[], body=body,
+                    fetched_at=now, expires_at=now + life, negative=info.negative))
+                mm.stored += 1
+            except Exception:
+                log.exception("cache write failed for %s", request)
+            return body
+        body, _ = await self.service.coalesce(key, mm, fill)
+        return self._reply(query, body, 0)
 
     # -- asking the zone's servers -------------------------------------------------------
     async def _name_servers(self, origin: dns.name.Name, zone: DnsZone) -> list[tuple[str, int]]:
@@ -245,7 +306,8 @@ async def _tcp_exchange(reader, writer, wire: bytes, timeout: float) -> bytes:
 
 
 class DnsServer:
-    """The listeners: questions below the zones are answered here, all others relayed unchanged."""
+    """The listeners: questions below the zones and other plain lookups are answered from the cache
+    or asked upstream; anything else is relayed unchanged."""
 
     def __init__(self, config: Config, zones: DnsZones):
         self.config, self.zones = config, zones
@@ -306,20 +368,25 @@ class DnsServer:
             if query.flags & dns.flags.QR:
                 return None  # a reply, not a question
             try:
-                reply = await self.zones.answer(query)
+                reply = await self.zones.answer(query) or await self.zones.ordinary(query, self._relay)
                 if reply is not None:
                     return _fit(reply, 65535 if tcp else max(512, query.payload if query.edns >= 0 else 512))
+            except (OSError, TimeoutError, asyncio.IncompleteReadError) as e:
+                return self._no_answer(query, e)  # asking again would outlast the client's patience
             except Exception:
                 log.exception("DNS question failed; asking the ordinary resolver")
         try:
             return await self._relay(wire, tcp)
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as e:
-            log.info("the resolver %s:%d did not answer: %s", *self.forward, type(e).__name__)
-            if query is None:
-                return None
-            reply = dns.message.make_response(query, recursion_available=True)
-            reply.set_rcode(dns.rcode.SERVFAIL)
-            return reply.to_wire()
+            return self._no_answer(query, e)
+
+    def _no_answer(self, query: dns.message.Message | None, why: Exception) -> bytes | None:
+        log.info("the resolver %s:%d did not answer: %s", *self.forward, type(why).__name__)
+        if query is None:
+            return None
+        reply = dns.message.make_response(query, recursion_available=True)
+        reply.set_rcode(dns.rcode.SERVFAIL)
+        return reply.to_wire()
 
     async def _relay(self, wire: bytes, tcp: bool) -> bytes:
         host, port = self.forward
