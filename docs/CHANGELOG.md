@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.1 — 2026-12-14
+
+- Learning: a source counts as flaky from 5% failed requests, not 1%. rdap.verisign.com was called flaky for a few failed connections in a hundred.
+
 ## 0.10.0 — 2026-12-14
 
 - **WHOIS through the proxy port**: `CONNECT <server>:43` is answered by the WHOIS cache, for any WHOIS server and without a listener or hostname override for each. domainfinder uses about 160 servers.

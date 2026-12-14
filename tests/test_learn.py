@@ -61,7 +61,7 @@ def test_outage_then_recovery():
 def test_overloaded_flaky_offline_and_healthy():
     ok = [(ip, slot(h), "ok", 5) for ip in IPS for h in range(10)]  # 400 answers
     assert judge(ok + [(IPS[n % 8], slot(n), "full", 2) for n in range(20)])["verdict"] == "overloaded"
-    assert judge(ok + [(IPS[n % 8], slot(n), "network", 1) for n in range(9)])["verdict"] == "flaky"
+    assert judge(ok + [(IPS[n % 8], slot(n), "network", 1) for n in range(30)])["verdict"] == "flaky"
     assert judge(ok + [(IPS[0], slot(1), "network", 1)])["verdict"] == "healthy"  # one slow connection
     assert judge([(IPS[0], slot(1), "home", 2)])["verdict"] == "offline"
 
@@ -148,3 +148,10 @@ def test_an_interface_never_used_for_a_host_comes_first(tmp_path, upstream):
         await pool.close()
 
     asyncio.run(t())
+
+
+def test_a_few_failures_in_a_hundred_are_not_flaky():
+    ok = [(IPS[n % 8], slot(n / 6), "ok", 1) for n in range(110)]
+    failed = lambda k: [(IPS[n % 8], slot(n), "network", 1) for n in range(k)]
+    assert judge(ok + failed(4))["verdict"] != "flaky"
+    assert judge(ok + failed(8))["verdict"] == "flaky"

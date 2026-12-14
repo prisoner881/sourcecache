@@ -98,7 +98,7 @@ def _judge(by_ip: dict, reset, recorded_since: float, now: float) -> dict:
     if total["full"] >= 3 and total["full"] >= 0.05 * every:
         return out | {"verdict": "overloaded", "confidence": "good" if total["full"] >= 10 else "fair",
                       "text": f"overloaded at times: full for {100 * total['full'] / every:.0f}% of requests"}
-    if failed >= 3 and failed >= 0.01 * every:
+    if failed >= 3 and failed >= 0.05 * every:
         return out | {"verdict": "flaky", "confidence": "good" if every >= 100 else "fair",
                       "text": f"flaky: {100 * failed / every:.0f}% of requests failed"}
     if total["ok"]:
