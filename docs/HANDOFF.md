@@ -83,6 +83,18 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 | hypermass | No | See below |
 
 3. **Switch domainfinder's batch** first, then the others.
+   Later, only when the owner gives the go-ahead, domainfinder stops keeping its own cache. Its cache on 14 Dec 2026, and what is missing here:
+
+   | In domainfinder's cache | Entries | Here |
+   |---|---|---|
+   | HTTP answers from sources | 107,380 | Yes, but kept for less time (domain RDAP 1 day here, 3 days there; GLEIF and SEC lookups 1 day here, 7 days there) |
+   | DNS answers | 639,570 | Only Team Cymru zones and DoH; ordinary DNS is forwarded uncached |
+   | Web pages of candidate domains | 39,839 | No, on purpose: these are the targets' own sites, not sources |
+   | WHOIS | 17,493 | Yes, through the listeners; 1 day here, 7 days there |
+   | crt.sh database results | 1,143 | As web API searches, not as database queries |
+   | HTTP answers from hosts not listed here | 153 | No (registrars' lookup services) |
+
+   domainfinder also falls back to an expired answer when a fresh lookup fails, and shares registrar cooldowns between runs. Keyed (paid) sources are never cached here.
 4. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
 5. Under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, streaming of large answers.
 
