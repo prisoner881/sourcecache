@@ -77,7 +77,7 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 | Tool | Verified | Left to do |
 |---|---|---|
 | domainfinder | Same verdicts for one seed, 60 candidates | Several full seeds; its own crt.sh database connection bypasses sourcecache (`--no-crtsh-db` sends those searches through it) |
-| dnschecker | Same results for one domain | More domains; the DNS listener on port 53 for its normal mode |
+| dnschecker | Same results for iana.org with `--resolver 127.0.0.2` (DNS only; all 13 checks) | More domains; a sources-only setting for its RDAP and other HTTP sources |
 | mailchecker | Same results for one domain | More domains; blocklists (usage terms first) |
 | structurefinder | No | Install it; compare runs |
 | hypermass | No | See below |
@@ -88,15 +88,15 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
    | In domainfinder's cache | Entries | Here |
    |---|---|---|
    | HTTP answers from sources | 107,380 | Yes, kept as long |
-   | DNS answers | 639,570 | Yes, through the DNS listener (needs port 53). Not the questions domainfinder puts to a domain's own or its registry's name servers (31,127 of them) |
+   | DNS answers | 639,570 | Yes, through the DNS listener. Not the questions domainfinder puts to a domain's own or its registry's name servers (31,127 of them) |
    | Web pages of candidate domains | 39,839 | **Never** (owner, 14 Dec 2026): active collection from targets. sourcecache refuses such requests |
-   | WHOIS | 17,493 | Yes, through the listeners (need port 43); kept as long |
+   | WHOIS | 17,493 | Yes, through the listeners; kept as long |
    | crt.sh database results | 1,143 | As web API searches, not as database queries |
    | HTTP answers from hosts not listed here | 153 | No (registrars' lookup services) |
 
    domainfinder also falls back to an expired answer when a fresh lookup fails, and shares registrar cooldowns between runs. Keyed (paid) sources are never cached here.
    **Each Python tool needs a setting that sends only its source requests to sourcecache.** Proxy variables apply to the whole tool, websites included, and sourcecache refuses those. domainfinder already keeps two HTTP clients (`_client` for sources, `_web` for websites, `http.py`); only `_client` may get the proxy. The comparison tests in `tests/live/test_live.py` are skipped until then.
-4. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
+4. WHOIS and DNS listeners on ports 43 and 53: allowed on this machine since 14 Dec 2026 (`net.ipv4.ip_unprivileged_port_start=43`) and tested there on `127.0.0.2:53` and `127.10.0.x:43`. No permanent server runs yet.
 5. Under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, streaming of large answers.
 
 **hypermass has two kinds of traffic, and only one belongs here.** Sources (its `General` and default HTTP clients and the RDAP plugin) are for sourcecache. Active traffic touches the targets and leaves through hypermass's own `active_proxy`; it must never go through sourcecache. `HTTPS_PROXY` alone does not keep them apart in every case: with `active_strict` off and no `active_proxy`, active HTTP probes use the `Probe` client, which follows `HTTPS_PROXY`. Keep `active_strict` on, or give hypermass a separate setting for its source clients only.
