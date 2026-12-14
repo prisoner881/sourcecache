@@ -6,7 +6,7 @@ As of 13 Dec 2026, version 0.8.2.
 
 sourcecache is a shared cache in front of the rate-limited public sources used by five in-house tools. It spreads its upstream requests across a list of outbound network interfaces, and the tools need no code changes.
 
-**Status.** Version 0.0.1 is built and tested against local fake upstream servers: 43 tests, all passing. It has **not yet run against the live sources** or on the owner's multi-interface server. The cloud session that built it could not reach the source hosts, and the owner's PC (`~/sourcecache` on `ubuntu-26.04-lts`) was not available to cloud sessions. Live testing is the next step (see [Next steps](#next-steps)).
+**Status (14 Dec 2026).** It runs against the live sources on the owner's PC, over 47 VLAN interfaces with a public IP each. A live test suite runs about every 12 minutes there. dnschecker, mailchecker and domainfinder gave the same verdicts through it as directly. Not done yet: no tool uses it in daily work, no server has run for more than minutes at a time, hypermass has not been tried, and the WHOIS and DNS listeners need ports 43 and 53, which Linux reserves for root.
 
 ## Requirements from the owner
 
@@ -62,17 +62,17 @@ sourcecache is one process. The listeners feed a cache service, which calls an o
 ## Open questions
 
 - [ ] **Where does sourcecache run, and where do the tools run?** If the Python tools run on other hosts, decide whether their tunnelled target traffic may leave from the sourcecache host, or whether an edge mode is needed. An edge would be a local sourcecache that forwards only cached hosts to the central one.
-- [ ] How many interfaces and public IPs, and are they in the same /24 or from the same provider? Many sources group addresses by /24 or by provider network, which shrinks the benefit.
-- [ ] Should DNS sources (Team Cymru, mailchecker's blocklists) get a DNS listener? Blocklist answers have short TTLs, and several lists refuse queries from shared resolvers.
+- [x] Interfaces: 47 public IPs, all in 70.237.96.0/24. That multiplies limits counted per IP (HackerTarget), not limits or blocks per network.
+- [ ] DNS sources: Team Cymru is supported since 0.8.0. mailchecker's blocklists are not: their usage terms have to be checked first.
 - [ ] Confirm the starting limits in `defaults.yaml` against real 429 rates.
 - [ ] PostgreSQL 17: when to move, and whether through the existing pgBouncer.
 
 ## Next steps
 
-1. **Live test** on the owner's Ubuntu 26.04 machine: `source start-venv.sh`, `pytest`, `init-ca`, `trust-bundle`, `serve`. Then run domainfinder and dnschecker with `HTTPS_PROXY` set, compare their results with a direct run, and confirm dnschecker and mailchecker still see the targets' real certificates. Then check `/stats`.
-2. Interfaces: configure two or more, add the policy routes, and run `check-interfaces`.
+1. **Daily use**: one long-running server on the owner's PC, with domainfinder's batch runs pointed at it. Watch memory, hit rate and errors over days.
+2. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
 3. hypermass: one engine with `hostAliases` and the TLS listener, then the WHOIS listeners.
-4. Features under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, a DNS listener, and streaming of large answers.
+4. Features under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, and streaming of large answers.
 
 ## Repositories examined
 
