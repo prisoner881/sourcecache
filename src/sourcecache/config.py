@@ -180,7 +180,7 @@ class Config:
 
     dns_listeners: list[tuple[str, int]] = field(default_factory=list)
     dns_forward: tuple[str, int] | None = None  # None: the system's resolver (/etc/resolv.conf)
-    dns_timeout: float = 2.0
+    dns_timeout: float = 1.0
     dns_zones: list[DnsZone] = field(default_factory=list)
 
     whois_listeners: list[WhoisListener] = field(default_factory=list)
@@ -396,7 +396,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.dns_listeners = [host_port(x) for x in d.get("listeners", []) or []]
     if d.get("forward"):
         c.dns_forward = _address(d["forward"], "dns.forward")
-    c.dns_timeout = duration(d.get("timeout", "2s"), "dns.timeout")
+    c.dns_timeout = duration(d.get("timeout", "1s"), "dns.timeout")
     c.dns_zones = []
     for z in d.get("zones", []) or []:
         if not z.get("name") or not z.get("zones"):

@@ -55,7 +55,7 @@ passthrough: direct          # CONNECTs to hosts no source covers: tunnel them (
 dns:
   listeners: []             # e.g. - 127.0.0.1:5353   (UDP and TCP); point a tool's resolver at it
   # forward: 192.0.2.53     # where all other questions go; default: the system's resolver
-  timeout: 2s               # per try at a zone's server
+  timeout: 1s               # per try (of 3) at a zone's server, then the ordinary resolver; answers take ~30 ms
   zones:                    # asked at their own servers, from every interface in turn, and cached
     - name: cymru           # Team Cymru IP-to-network (ASN) lookups (dnschecker)
       zones: [asn.cymru.com]

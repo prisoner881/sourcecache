@@ -140,6 +140,9 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
     assert rows
     by_source = {s.name: s for s in live.config.sources}
     for source, request, lifetime in rows:
+        if source == "dns":  # follows its records' TTL, without the floor
+            assert 1 <= lifetime <= max(z.ttl for z in live.config.dns_zones) + 1, (request, lifetime)
+            continue
         src = by_source[source]
         floor = src.min_ttl if src.min_ttl is not None else live.config.min_ttl
         assert lifetime <= src.ttl + 1, (request, lifetime)
