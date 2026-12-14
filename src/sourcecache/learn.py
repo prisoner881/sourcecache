@@ -82,7 +82,7 @@ def _judge(by_ip: dict, reset, recorded_since: float, now: float) -> dict:
             text += (f": about {statistics.median(counts):.0f} answers per IP"
                      f"{' per day' if reset else ' within a day'} (seen {min(counts)}-{max(counts)}, {len(counts)} time(s))")
         if waits:
-            text += f"; answered again after {min(waits) / 3600:.1f}-{max(waits) / 3600:.1f} h"
+            text += f"; a spent IP answered again within {min(waits) / 3600:.1f} h"  # when next asked: an upper bound
         return out | {"verdict": "limit_per_ip" if others else "limit", "confidence": _confidence(counts),
                       "limit": statistics.median(counts) if counts else None, "text": text}
     if not recent["ok"] and recent["home"]:

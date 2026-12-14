@@ -32,7 +32,7 @@ def quota_days(sizes, reset_hour=1):
 def test_a_daily_quota_per_ip_is_learned():
     v = judge(quota_days([20, 21, 19, 20, 21, 20]), reset=(1, 10))
     assert v["verdict"] == "limit_per_ip" and 19 <= v["limit"] <= 21 and v["confidence"] == "good"
-    assert "per day" in v["text"] and "answered again after" in v["text"]
+    assert "per day" in v["text"] and "answered again within" in v["text"]
 
 
 def test_few_or_scattered_counts_have_low_confidence():
