@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.8.4 — 2026-12-14
+
+- rdap.org's "No RDAP service is available" (a 404 for every domain of a TLD without RDAP, such as .de or .cn) is kept as long as other RDAP answers, not for the one hour a "not found" is. It says nothing about the domain itself. domainfinder asks rdap.org about 3,900 such questions a day.
+
 ## 0.8.3 — 2026-12-14
 
 - **Browser checks are recognized** (Vercel, Cloudflare: "verifying your browser"). They turn programs away whatever their address, so the request is not repeated from other interfaces and the host rests at once. grep.app answers this way on every page.

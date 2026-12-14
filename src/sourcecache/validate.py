@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from . import ttl as ttlmod
 from .config import Source
 
+NO_RDAP_SERVICE = b"No RDAP service is available"  # rdap.org's 404 for a TLD (.de, .cn, ...) without RDAP
 FULL_PARSE_LIMIT = 16 * 2**20  # bigger JSON bodies get a structural check only
 
 
@@ -90,6 +91,8 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes,
         # transient server error: caching it would hide real data for negative_ttl.
         if source.validate in ("json", "json_array", "rdap", "crtsh") and _looks_like_html(headers, body):
             return Verdict(False, reason=f"status {status} with an HTML error page")
+        if source.validate == "rdap" and host == "rdap.org" and NO_RDAP_SERVICE in body[:4096]:
+            return Verdict(True)  # about the whole TLD, not "this domain is not registered"
         return Verdict(True, negative=True)
 
     head = body[:4096].decode("utf-8", "replace")

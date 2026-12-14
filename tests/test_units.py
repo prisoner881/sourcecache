@@ -495,3 +495,17 @@ def test_free_port_never_repeats(monkeypatch):
     monkeypatch.setattr(conftest, "_given", set())
     monkeypatch.setattr(conftest.random, "randint", lambda a, b: next(draws))
     assert conftest.free_port() != conftest.free_port()
+
+
+def test_no_rdap_service_for_a_tld_is_not_a_missing_domain():
+    """rdap.org's 404 for a TLD without RDAP says nothing about the domain: kept like an ordinary answer."""
+    rdap = next(s for s in config.parse({}).sources if s.name == "rdap_domain")
+    js = {"content-type": "application/rdap+json"}
+    none = b'{"rdapConformance":["rdap_level_0"],"lang":"en","errorCode":404,"title":"No RDAP service is available for this resource"}'
+    missing = b'{"rdapConformance":["rdap_level_0"],"errorCode":404,"title":"Domain not found"}'
+    v = validate.check(rdap, 404, js, none, "rdap.org", "/domain/example.de")
+    assert v.store and not v.negative
+    v = validate.check(rdap, 404, js, missing, "rdap.org", "/domain/example.de")
+    assert v.store and v.negative
+    v = validate.check(rdap, 404, js, none, "rdap.verisign.com", "/com/v1/domain/example.com")  # only rdap.org says this
+    assert v.store and v.negative
