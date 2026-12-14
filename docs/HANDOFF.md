@@ -69,10 +69,24 @@ sourcecache is one process. The listeners feed a cache service, which calls an o
 
 ## Next steps
 
-1. **Daily use**: one long-running server on the owner's PC, with domainfinder's batch runs pointed at it. Watch memory, hit rate and errors over days.
-2. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
-3. hypermass: one engine with `hostAliases` and the TLS listener, then the WHOIS listeners.
-4. Features under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, and streaming of large answers.
+The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it is proven stable and effective and each tool has been verified against it.
+
+1. **Endurance**: one server running for 24 hours on real lookups, with steady memory, no dropped requests, and the same answers domainfinder got directly.
+2. **Verify each tool** against a direct run (same verdicts; second run mostly from the cache):
+
+| Tool | Verified | Left to do |
+|---|---|---|
+| domainfinder | Same verdicts for one seed, 60 candidates | Several full seeds; its own crt.sh database connection bypasses sourcecache (`--no-crtsh-db` sends those searches through it) |
+| dnschecker | Same results for one domain | More domains; the DNS listener on port 53 for its normal mode |
+| mailchecker | Same results for one domain | More domains; blocklists (usage terms first) |
+| structurefinder | No | Install it; compare runs |
+| hypermass | No | See below |
+
+3. **Switch domainfinder's batch** first, then the others.
+4. WHOIS and DNS listeners on ports 43 and 53, once the owner allows those ports.
+5. Under consideration: an RDAP host list from the IANA bootstrap files, a PostgreSQL store, an edge mode, streaming of large answers.
+
+**hypermass has two kinds of traffic, and only one belongs here.** Sources (its `General` and default HTTP clients and the RDAP plugin) are for sourcecache. Active traffic touches the targets and leaves through hypermass's own `active_proxy`; it must never go through sourcecache. `HTTPS_PROXY` alone does not keep them apart in every case: with `active_strict` off and no `active_proxy`, active HTTP probes use the `Probe` client, which follows `HTTPS_PROXY`. Keep `active_strict` on, or give hypermass a separate setting for its source clients only.
 
 ## Repositories examined
 
