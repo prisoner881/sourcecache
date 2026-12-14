@@ -164,8 +164,7 @@ sources:
     ttl: 1d
     validate: json
     limits: {concurrency: 1, interval: 1s}
-    rate_limit_status: [403]           # a per-IP block: next interface
-    rate_limit_cooldown: 1h
+    # grep.app answers programs with a browser check (429) on every page, from every IP: the host rests
 
   - name: thc                         # hypermass (ip.thc.org subdomains, CNAMEs, reverse DNS)
     hosts: [ip.thc.org]
@@ -194,9 +193,9 @@ sources:
   - name: sitedossier                 # hypermass (scrape, plain HTTP)
     hosts: [www.sitedossier.com]
     ttl: 7d
-    limits: {concurrency: 1, interval: 2s}
-    rate_limit_status: [403]           # a per-IP block: next interface
-    rate_limit_cooldown: 1h
+    limits: {concurrency: 1, interval: 2s, total_interval: 60s}   # robots.txt: Crawl-delay: 60
+    # 403 is no per-IP block: it means a page number it does not have. Pages are /parentdomain/<domain>,
+    # then /parentdomain/<domain>/101, /201, ... (not /1, /2)
 
   - name: ipverse                     # hypermass (ASN prefix lists on GitHub)
     hosts: [raw.githubusercontent.com]

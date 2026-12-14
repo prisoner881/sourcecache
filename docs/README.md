@@ -136,7 +136,7 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `validate` | `any`, `json`, `json_array`, `rdap`, `doh`, `crtsh` (JSON arrays and certificate downloads; HTML error pages refused). |
 | `reject_body` | Regular expressions; a 2xx body matching one is not stored. |
 | `negative_status` | Statuses treated as "not found" (default 404, 410). |
-| `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `host_limits` overrides for single hosts. |
+| `limits`, `host_limits` | `{concurrency, interval}` per upstream host and per interface; `total_interval` spaces requests to the host over all interfaces together (a site's `Crawl-delay`); `host_limits` overrides for single hosts. |
 | `cache_post` | Cache POSTs keyed on their body (read-only APIs only). |
 | `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
 | `rate_limit_status`, `rate_limit_home_redirect` | Statuses (e.g. `[403]`) or a redirect to the site's home page that mean "this IP is blocked": the request moves to the next interface, like a 429. Set for the scraped sources. |
@@ -147,7 +147,7 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 
 ## Rate limits: recorded per source and public IP
 
-Every refusal an upstream sends (429, quota messages, per-IP blocks, WHOIS rate-limit replies, crt.sh's full connection pooler, connection failures) is stored in the cache database with the time, source, host, interface, public IP, the message and when that IP may ask again. That time is the one the source states (`Retry-After`, `X-RateLimit-Reset`, a JSON field, or text such as "try again in 15 minutes"), else the source's `rate_limit_cooldown`, else `outbound.default_cooldown`. The `availability` table holds, per host and public IP, when the host is expected to accept requests again; sourcecache reads it at start and does not send to a host from an IP before that time. A request tries at most `outbound.max_tries` interfaces (10) after refusals; a host that refuses every interface tried rests on all of them for `outbound.host_backoff` (30 min), doubling while it keeps refusing (up to `host_backoff_max`, 1 day). `sourcecache limits` shows both, in local time.
+Every refusal an upstream sends (429, quota messages, per-IP blocks, WHOIS rate-limit replies, crt.sh's full connection pooler, connection failures) is stored in the cache database with the time, source, host, interface, public IP, the message and when that IP may ask again. That time is the one the source states (`Retry-After`, `X-RateLimit-Reset`, a JSON field, or text such as "try again in 15 minutes"), else the source's `rate_limit_cooldown`, else `outbound.default_cooldown`. The `availability` table holds, per host and public IP, when the host is expected to accept requests again; sourcecache reads it at start and does not send to a host from an IP before that time. A request tries at most `outbound.max_tries` interfaces (10) after refusals; a host that refuses every interface tried rests on all of them for `outbound.host_backoff` (30 min), doubling while it keeps refusing (up to `host_backoff_max`, 1 day). A browser check (Vercel's and Cloudflare's "verifying your browser" pages) turns programs away whatever their address, so it is not tried from other interfaces: the host rests at once. `sourcecache limits` shows both, in local time.
 
 ## What sources seem to do
 

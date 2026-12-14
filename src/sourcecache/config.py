@@ -67,6 +67,7 @@ class Limits:
 
     concurrency: int = 4
     interval: float = 0.0  # minimum seconds between request starts
+    total_interval: float = 0.0  # the same over ALL interfaces: a site's crawl delay
 
     @classmethod
     def parse(cls, raw: dict | None, base: "Limits | None" = None) -> "Limits":
@@ -75,6 +76,7 @@ class Limits:
         return cls(
             concurrency=max(1, int(raw.get("concurrency", base.concurrency))),
             interval=duration(raw.get("interval", base.interval), "limits.interval"),
+            total_interval=duration(raw.get("total_interval", base.total_interval), "limits.total_interval"),
         )
 
 

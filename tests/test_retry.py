@@ -229,3 +229,36 @@ def test_not_found_is_an_answer_but_an_html_error_page_is_not():
     assert answer(404, "application/rdap+json") and answer(410, "")
     assert not answer(404, "text/html; charset=utf-8")
     assert not answer(403, "application/json") and not answer(500, "application/json")
+
+
+def test_a_browser_check_is_not_tried_from_other_interfaces(tmp_path, upstream):
+    """It refuses programs, whichever address they come from: one request, then the host rests."""
+    async def t():
+        async with running(tmp_path, upstream, extra=_backoff_cfg(upstream, max_tries=3)) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=bot&output=json&botcheck=1")
+            assert r.status_code == 429 and r.headers["x-source-cache"].startswith("MISS")
+            assert upstream.count("q=bot") == 1
+            assert set((await app.service.stats())["resting"]["crt.sh"]) == {"lo0", "lo1", "lo2"}
+            (event,) = [e for e in (await _rows(app))[0]]
+            assert event["kind"] == "host_backoff" and "browser check" in event["detail"]
+            await app.store.add_outcomes(app.pool.take_outcomes())
+            assert (await app.service.stats())["learned"]["crt.sh"]["verdict"] == "browser_check"
+
+    run(t())
+
+
+def test_total_interval_spaces_requests_over_all_interfaces(tmp_path, upstream):
+    """A site's crawl delay is for the crawler as a whole, not for each of its addresses."""
+    cfg = _backoff_cfg(upstream)
+    cfg["sources"][0]["limits"] = {"concurrency": 4, "interval": "0s", "total_interval": "400ms"}
+
+    async def t():
+        async with running(tmp_path, upstream, extra=cfg) as (app, c, *_):
+            t0 = time.monotonic()
+            await asyncio.gather(*(c.get(f"https://crt.sh/?q=p{n}&output=json") for n in range(3)))
+            assert 0.75 < time.monotonic() - t0 < 2
+            assert len(upstream.addresses("q=p")) == 3  # still from each in turn
+        async with running(tmp_path, upstream, extra=cfg) as (app, c, *_):  # known to the next process
+            assert app.pool._host_last["crt.sh"] > time.monotonic() - 5
+
+    run(t())

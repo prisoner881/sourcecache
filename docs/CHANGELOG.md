@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.8.3 — 2026-12-14
+
+- **Browser checks are recognized** (Vercel, Cloudflare: "verifying your browser"). They turn programs away whatever their address, so the request is not repeated from other interfaces and the host rests at once. grep.app answers this way on every page.
+- **sitedossier works.** Its 403 was taken for a per-IP block, but it only means a page number that does not exist: pages are `/parentdomain/<domain>`, then `/101`, `/201`, ..., not `/1`, `/2`. A 403 no longer moves between interfaces there.
+- `limits.total_interval`: seconds between requests to a host over all interfaces together, also across restarts. sitedossier's robots.txt asks for 60.
+
 ## 0.8.2 — 2026-12-13
 
 - DNS zones: after two questions in a row that a zone's servers did not answer, they are left alone for a minute and the ordinary resolver answers at once. During an outage every question used to wait 3 seconds first.

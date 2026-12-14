@@ -49,7 +49,7 @@ FRAGILE = [
     ("https://index.commoncrawl.org/collinfo.json", "commoncrawl"),
     ("https://grep.app/api/search?q=example.com&page=1", "grepapp"),
     ("https://dnshistory.org/subdomains/1/example.com", "dnshistory"),
-    ("http://www.sitedossier.com/parentdomain/example.com/1", "sitedossier"),
+    ("http://www.sitedossier.com/parentdomain/iana.org", "sitedossier"),
     # one call of HackerTarget's small free daily quota per run; quota replies are not cached
     ("https://api.hackertarget.com/hostsearch/?q=example.com", "hackertarget"),
 ]

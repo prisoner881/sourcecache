@@ -81,6 +81,8 @@ def make_handler(up: Upstream):
                 time.sleep(float(q["slow"]))
             if q.get("ratelimit_from") == client:
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if "botcheck" in q:  # Vercel's "verifying your browser" page
+                return self._send(429, b"<html>Security Checkpoint</html>", "text/html", [("x-vercel-mitigated", "challenge")])
             if client in q.get("forbid_from", "").split(","):  # a per-IP block
                 return self._send(403, b"<html>Forbidden</html>", "text/html")
             if client in q.get("home_from", "").split(","):  # dnshistory's "go away"

@@ -172,6 +172,7 @@ class OutboundPool:
         self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
+        self._host_last: dict[str, float] = {}  # monotonic: when each host was last asked, from any interface
         self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
@@ -333,8 +334,10 @@ class OutboundPool:
 
                 best = min(free, key=rank)
                 st = self._st(host, best)
-                wait = st.last_start + limits.interval - now
+                wait = max(st.last_start + limits.interval,
+                           self._host_last.get(host, float("-inf")) + limits.total_interval) - now
                 if wait <= 0:
+                    self._host_last[host] = now
                     st.inflight += 1
                     st.last_start = now
                     st.sent += 1
@@ -449,6 +452,11 @@ class OutboundPool:
                 raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
             finally:
                 await self.release(host, iface)
+            if _is_browser_check(resp):  # it refuses programs, not this address: no use asking from another
+                self.note(host, iface, "challenge")
+                rot["refused_everywhere"] += 1
+                self.back_off_host(host, source, "a browser check: the site turns programs away")
+                return resp
             verdict = rate_limited(resp) if rate_limited is not None else None
             if resp.status == 429 or verdict is not None:
                 cooldown, kind = verdict if isinstance(verdict, tuple) else (verdict, "rate_limited")
@@ -576,7 +584,7 @@ class OutboundPool:
         if self._sink_tasks:
             await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
 
-    def back_off_host(self, host: str, source: str | None = None) -> float:
+    def back_off_host(self, host: str, source: str | None = None, why: str = "refused on every interface tried") -> float:
         """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time.
         Requests that were refused together count once."""
         left = self.host_rest_until.get(host, 0.0) - time.monotonic()
@@ -590,12 +598,12 @@ class OutboundPool:
         for i in self.ifaces:
             st = self._st(host, i)
             st.rest_until = max(st.rest_until, now_m + wait)
-        log.info("%s refused every interface tried: resting it on all %d for %.0f min (time %d in a row)",
-                 host, len(self.ifaces), wait / 60, streak)
+        log.info("%s: %s; resting it on all %d interfaces for %.0f min (time %d in a row)",
+                 host, why, len(self.ifaces), wait / 60, streak)
         if self.sink is not None:
             now = time.time()
             event = dict(at=now, source=source, host=host, interface="*", public_ip=None, kind="host_backoff",
-                         status=streak, detail=f"refused on every interface tried; time {streak} in a row",
+                         status=streak, detail=f"{why}; time {streak} in a row",
                          retry_at=now + wait, retry_from=f"host backoff x{streak}")
             task = asyncio.get_running_loop().create_task(self._emit(event))
             self._sink_tasks.add(task)
@@ -629,6 +637,7 @@ class OutboundPool:
             if iface is not None:
                 st = self._st(host, iface)
                 st.last_start = max(st.last_start, now_m - max(0.0, now_w - used))
+                self._host_last[host] = max(self._host_last.get(host, float("-inf")), st.last_start)
 
     def restore_availability(self, rows: list[dict]) -> int:
         """Rest interfaces until the times the database expects hosts to accept them again."""
@@ -667,6 +676,12 @@ class OutboundPool:
             "resting": resting,
             "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
+
+
+def _is_browser_check(resp: UpstreamResponse) -> bool:
+    """A page that makes visitors prove they are a browser (Vercel, Cloudflare say so in a header)."""
+    return resp.status >= 400 and "challenge" in (
+        (resp.header("x-vercel-mitigated") or "").lower(), (resp.header("cf-mitigated") or "").lower())
 
 
 def _is_answer(resp: UpstreamResponse, url: str, not_found: tuple[int, ...] = ()) -> bool:

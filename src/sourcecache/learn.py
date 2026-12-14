@@ -7,7 +7,7 @@ answers one IP got before it was refused. Nothing here steers requests.
 
 Outcomes: ok | limit (429, quota) | blocked (a listed status such as 403) | full (too many
 connections) | server_error (5xx) | network (no connection, or no answer in time) | home (a
-redirect to the home page) | other.
+redirect to the home page) | challenge (a browser check) | other.
 """
 
 from __future__ import annotations
@@ -67,6 +67,9 @@ def _judge(by_ip: dict, reset, recorded_since: float, now: float) -> dict:
     every = sum(total.values())
     failed = total["server_error"] + total["network"]
     out = {"answers": total["ok"], "requests": every, "ips": len(by_ip), "outcomes": dict(total)}
+    if total["challenge"] and not recent["ok"]:
+        return out | {"verdict": "browser_check", "confidence": "good",
+                      "text": "turns programs away with a browser check, whatever the IP"}
     refused = total["limit"] + total["blocked"]
     if refused and not total["ok"]:
         return out | {"verdict": "blocked", "confidence": "good" if len(by_ip) >= 5 else "low",
