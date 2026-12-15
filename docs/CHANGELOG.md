@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.3 — 2026-12-15
+
+- **A host that is down fails fast.** After four interfaces without a connection (or 30 seconds of trying), a request gets its 502 at once, and for the next minute each request tries one interface only. When a registry's RDAP server went down overnight, each request tried ten interfaces at up to 15 seconds each, two and a half minutes, long after the tool had given up.
+
 ## 0.10.2 — 2026-12-14
 
 - **Burst limits on a whole network** (rdap.networksolutions.com, rdap.gmoregistry.net: "Retry-After: 0" from one address after another) get a short pause between tries and at most five tries. Ten addresses used to be refused within half a second, where a second's wait would have done.

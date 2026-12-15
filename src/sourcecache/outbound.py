@@ -49,6 +49,9 @@ DROP_RESPONSE = HOP_BY_HOP | {"content-encoding", "content-length", "set-cookie"
 BURST_TRIES = 5  # refusals that say "again in 0 seconds" before giving up
 BURST_PAUSE = 0.7  # seconds, then twice as long each time: 0.7 + 1.4 + 2.8
 CONNECT_FAILURE_COOLDOWN = 15.0
+UNREACHABLE_TRIES = 4  # interfaces without a connection before a host counts as down (one rescue took three)
+UNREACHABLE_BUDGET = 30.0  # seconds of failed connections per request; tools give up after about 20
+UNREACHABLE_PAUSE = 60.0  # then, for this long, each request tries one interface only
 MAX_RETRY_AFTER = 3600.0
 SIOCGIFADDR = 0x8915
 
@@ -172,6 +175,7 @@ class OutboundPool:
         self.sink = None  # async callable(event dict); set by the app
         self.host_streak: dict[str, int] = {}  # host-wide rests in a row, per host (restored from the database)
         self.host_rest_until: dict[str, float] = {}  # monotonic: end of each host's current host-wide rest
+        self.unreachable_until: dict[str, float] = {}  # monotonic: a host no interface could connect to
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
         self._host_last: dict[str, float] = {}  # monotonic: when each host was last asked, from any interface
@@ -412,7 +416,8 @@ class OutboundPool:
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
-        stalls = bursts = 0
+        stalls = bursts = unreachable = 0
+        began = time.monotonic()
         stated_waits: list[float | None] = []  # per refusal: the retry time the source stated, if it did
         rot = self.rotation.setdefault(host, Counter())
         now_m = time.monotonic()
@@ -451,8 +456,18 @@ class OutboundPool:
                 last_error = e
                 self.refused(host, iface, CONNECT_FAILURE_COOLDOWN, kind="connect_error", retry_from="default",
                              detail=f"{type(e).__name__}: {e}", source=source)
-                log.info("%s via %s: %s; trying another interface", host, iface.name, type(e).__name__)
                 rot["refusals"] += 1
+                unreachable += 1
+                down = time.monotonic() < self.unreachable_until.get(host, 0.0)
+                if (unreachable >= (1 if down else UNREACHABLE_TRIES)
+                        or time.monotonic() - began > UNREACHABLE_BUDGET) and last_429 is None:
+                    self.unreachable_until[host] = time.monotonic() + UNREACHABLE_PAUSE
+                    log.info("%s via %s: %s; no connection from %d interface(s): the host seems down",
+                             host, iface.name, type(e).__name__, unreachable)
+                    rot["unreachable"] += 1
+                    raise UpstreamError(f"{host}: no connection from {unreachable} interface(s) "
+                                        f"({type(e).__name__})") from e
+                log.info("%s via %s: %s; trying another interface", host, iface.name, type(e).__name__)
                 continue
             except httpx.TimeoutException as e:
                 iface.errors += 1
@@ -504,6 +519,7 @@ class OutboundPool:
             self.note(host, iface, "ok" if answer else "server_error" if resp.status >= 500
                       else "home" if 300 <= resp.status < 400 else "other")
             if answer:
+                self.unreachable_until.pop(host, None)
                 self.end_host_streak(host)  # it answers: the next host-wide rest starts short again
                 if last_429 is not None or last_error is not None:
                     rot["rescued"] += 1

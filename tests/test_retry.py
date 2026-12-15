@@ -188,6 +188,24 @@ def test_a_burst_limit_on_all_addresses_gets_a_moment(tmp_path, upstream, monkey
     run(t())
 
 
+def test_a_host_that_is_down_fails_fast(tmp_path, upstream):
+    """Four interfaces without a connection: the host is down. For a minute, one try per request."""
+    from .conftest import free_port
+
+    extra = _backoff_cfg(upstream, max_tries=10)
+    extra["outbound"]["interfaces"] = [{"name": f"lo{i}", "address": f"127.0.0.{i + 1}"} for i in range(9)]
+    extra["upstream_override"] = {"crt.sh": f"http://127.0.0.1:{free_port()}"}  # nothing listens there
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            assert (await c.get("https://crt.sh/?q=down1&output=json")).status_code == 502
+            assert app.pool.rotation["crt.sh"]["refusals"] == 4
+            assert (await c.get("https://crt.sh/?q=down2&output=json")).status_code == 502
+            assert app.pool.rotation["crt.sh"]["refusals"] == 5
+
+    run(t())
+
+
 def test_backoff_is_capped(tmp_path, upstream):
     extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m", host_backoff_max="1h")
 
