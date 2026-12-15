@@ -236,6 +236,8 @@ def _crtsh_twice(live, url):
     svc.crtsh.paused_until = time.monotonic() + 3600
     try:
         api = get(live, url, tries=2)
+    except httpx.TimeoutException:
+        pytest.skip("crt.sh web API did not answer in time")  # crt.sh's own slowness, not sourcecache's
     finally:
         svc.crtsh.paused_until = 0
     purge()
