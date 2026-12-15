@@ -77,9 +77,9 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 | Tool | Verified | Left to do |
 |---|---|---|
 | domainfinder | 14 Dec 2026, with the sources-only setting (branch `feature/source-proxy`), 3 seeds, about 310 candidates: same verdicts, except where sourcecache got an answer the direct run did not (Brazil's registry) or the domain's own DNS is inconsistent | Merge the branch; a full-size seed; its own crt.sh database searches stay direct, because they return up to 50,000 names and sourcecache's stop at crt.sh's web limit of 10,000 |
-| dnschecker | Same results for iana.org with `--resolver 127.0.0.2` (DNS only; all 13 checks) | More domains; a sources-only setting for its RDAP and other HTTP sources |
-| mailchecker | Same results for one domain | More domains; blocklists (usage terms first) |
-| structurefinder | No | Install it; compare runs |
+| dnschecker | 15 Dec 2026, branch `feature/source-proxy` (1.1.0): 40 domains, same findings, except where the direct run's own lookups failed (Certificate Transparency, RDAP; through the cache it found 38 hostnames for one domain instead of 11, and an unclaimed Netlify site). The branch also reads TTLs from the zone's own nameservers (caches report time left) | Merge the branch |
+| mailchecker | 15 Dec 2026, branch `feature/source-proxy` (1.2.0): 40 domains, same findings, except where direct RDAP lookups were rate limited (HTTP 429) or gave an outdated transfer-lock status; Sender Score answers vary between runs either way | Merge the branch; blocklists' usage terms |
+| structurefinder | 15 Dec 2026, branch `feature/source-proxy` (0.22.0): 2 organizations, identical output | Merge the branch |
 | hypermass | No | See below |
 
 3. **Switch domainfinder's batch** first, then the others.
