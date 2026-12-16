@@ -130,9 +130,9 @@ class SourceStats:
 
 
 class Store(Protocol):
-    async def get(self, key: bytes, now: float | None = None) -> Entry | None: ...
+    async def get(self, key: bytes, now: float | None = None, stale_for: float = 0.0) -> Entry | None: ...
     async def put(self, entry: Entry) -> None: ...
-    async def prune(self, now: float | None = None) -> int: ...
+    async def prune(self, now: float | None = None, keep_expired: float = 0.0) -> int: ...
     async def purge(self, *, source: str | None = None, host: str | None = None,
                     key: bytes | None = None, everything: bool = False) -> int: ...
     async def stats(self) -> dict[str, SourceStats]: ...
@@ -197,13 +197,15 @@ class SQLiteStore:
         return self
 
     # -- interface ---------------------------------------------------------------------
-    async def get(self, key: bytes, now: float | None = None) -> Entry | None:
+    async def get(self, key: bytes, now: float | None = None, stale_for: float = 0.0) -> Entry | None:
+        """The answer for key while it lives; with ``stale_for``, also one that expired at most that long ago
+        (to stand in for a failed lookup: the caller tells the two apart by ``expires_at``)."""
         now = time.time() if now is None else now
 
         def q() -> Entry | None:
             row = self._conn().execute(
                 "SELECT source, host, request, status, headers, body, encoding, fetched_at, expires_at, negative, hits"
-                " FROM cache_entry WHERE key = ? AND expires_at > ?", (key, now)).fetchone()
+                " FROM cache_entry WHERE key = ? AND expires_at > ?", (key, now - stale_for)).fetchone()
             if row is None:
                 return None
             return Entry(key, row[0], row[1], row[2], row[3], [tuple(h) for h in json.loads(row[4])],
@@ -231,9 +233,12 @@ class SQLiteStore:
 
         await self._run(w)
 
-    async def prune(self, now: float | None = None) -> int:
-        """Delete every expired answer, in batches so readers are not blocked for long."""
+    async def prune(self, now: float | None = None, keep_expired: float = 0.0) -> int:
+        """Delete every answer that expired more than ``keep_expired`` ago (expired answers are kept that long
+        to stand in for failed lookups), in batches so readers are not blocked for long."""
         now = time.time() if now is None else now
+        events_before = now
+        now -= keep_expired
 
         def d() -> int:
             db = self._conn()
@@ -245,10 +250,10 @@ class SQLiteStore:
                 total += cur.rowcount
                 if cur.rowcount < self.prune_batch:
                     break
-            db.execute("DELETE FROM rate_limit_event WHERE at < ?", (now - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM availability WHERE available_at < ?", (now - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM outcome WHERE slot < ?", (now - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM last_use WHERE at < ?", (now - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM rate_limit_event WHERE at < ?", (events_before - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM availability WHERE available_at < ?", (events_before - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM outcome WHERE slot < ?", (events_before - EVENT_DAYS * 86400,))
+            db.execute("DELETE FROM last_use WHERE at < ?", (events_before - EVENT_DAYS * 86400,))
             if total:
                 db.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 db.execute("PRAGMA incremental_vacuum")

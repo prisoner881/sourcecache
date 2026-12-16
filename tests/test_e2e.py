@@ -136,7 +136,8 @@ def test_every_interface_rate_limited_returns_429(tmp_path, upstream):
 
 def test_answers_expire_and_are_pruned(tmp_path, upstream):
     async def t():
-        async with running(tmp_path, upstream, extra={"cache": {"min_ttl": "0s"}}) as (app, c, *_):
+        extra = {"cache": {"min_ttl": "0s", "stale_for": "0s"}, "dns": {"stale_for": "0s"}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
             url = "https://crt.sh/?q=short&output=json&maxage=1"
             await c.get(url)
             assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
@@ -150,6 +151,31 @@ def test_answers_expire_and_are_pruned(tmp_path, upstream):
 
     run(t())
 
+
+
+def test_an_expired_answer_stands_in_when_the_lookup_fails(tmp_path, upstream):
+    """Kept for cache.stale_for after expiry; given (marked STALE) only when the source fails or refuses."""
+    async def t():
+        extra = {"cache": {"min_ttl": "0s", "stale_for": "1h"}, "dns": {"stale_for": "0s"},
+                 "outbound": {"interfaces": [{"name": "lo0", "address": "127.0.0.1"}], "public_ip_check": {"url": None}}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            url = "https://crt.sh/?q=gone&output=json&maxage=1"
+            first = await c.get(url)
+            await asyncio.sleep(1.2)
+            assert await app.service.prune() == 0  # expired, but kept to stand in
+            latest = await c.get(url)  # the source answers: a fresh answer, not the old one
+            assert latest.headers["x-source-cache"].startswith("MISS") and upstream.count("q=gone") == 2
+            assert latest.content != first.content
+            await asyncio.sleep(1.2)
+            r = await c.get(url + "&ratelimit_from=127.0.0.1")  # a different request: no copy to give
+            assert r.status_code == 429
+            r = await c.get(url)  # the source now rests (Retry-After 30): the expired copy stands in
+            assert upstream.count("q=gone") == 3  # (the third was the refused one)
+            assert r.status_code == 200 and r.headers["x-source-cache"].startswith("STALE")
+            assert r.content == latest.content and int(r.headers["age"]) >= 1 and "110" in r.headers["warning"]
+            assert (await app.service.stats())["sources"]["crtsh"]["stale"] == 1
+
+    run(t())
 
 def test_ttl_never_exceeds_source_ttl_or_30_days(tmp_path, upstream):
     async def t():
@@ -443,6 +469,29 @@ def test_whois_listener(tmp_path, upstream, whois_upstream):
 
     run(t())
 
+
+
+def test_an_expired_whois_answer_stands_in_when_the_server_fails(tmp_path, upstream, whois_upstream):
+    async def ask(port, q):
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(q.encode() + b"\r\n")
+        data = await r.read()
+        w.close()
+        return data
+
+    async def t():
+        async with running(tmp_path, upstream, whois=whois_upstream) as (app, c, ports, _):
+            app.config.whois_ttl = 1.0
+            first = await ask(ports["whois"], "example.com")
+            assert b"Domain Name: EXAMPLE.COM" in first
+            await asyncio.sleep(1.2)
+            whois_upstream.down = True
+            assert await ask(ports["whois"], "example.com") == first  # the expired answer beats none
+            assert await ask(ports["whois"], "other.com") == b""  # nothing to stand in: no made-up answer
+            st = (await app.service.stats())["sources"]["whois"]
+            assert st["stale"] == 1 and len(whois_upstream.log) == 3
+
+    run(t())
 
 def test_whois_through_the_proxy_port(tmp_path, upstream, whois_upstream):
     """CONNECT <server>:43 needs no listener; a server that cannot be asked gives no made-up answer."""

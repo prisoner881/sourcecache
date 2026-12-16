@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.11.0 — 2026-12-16
+
+- **An expired answer stands in when a lookup fails.** Expired answers are now kept for `cache.stale_for` (30 days, like domainfinder's own cache; a source may set `stale_for`) instead of being pruned at once. When the source fails, refuses, rests or answers 5xx or 429, the last answer is given, marked `X-Source-Cache: STALE`, with `Age` and `Warning: 110`; while the source answers, it never is. The same holds for WHOIS (a failed, empty or rate-limited server: the earlier real answer beats the refusal text or an empty reply) and for ordinary DNS names (RFC 8767 serve-stale: when the resolver fails or says SERVFAIL, an answer that expired at most `dns.stale_for`, 1 day, ago, with a 30 s TTL). This is the first step to making domainfinder's own cache unnecessary: domainfinder falls back to older answers this way, and the import now brings them over too (an answer that expired within `stale_for` is imported instead of skipped). `/stats` counts them per source (`stale`).
+- A WHOIS server that closes without a word now counts as a failed lookup (it was returned as an empty answer).
+
 ## 0.10.6 — 2026-12-16
 
 - **A WHOIS server name that does not exist is asked once, not from three interfaces, and not again for ten minutes.** domainfinder followed a referral to `gcd.com.whois`, a name with no address; each of its 38 questions in an hour tried three interfaces (114 tries, each recorded as a refusal against that IP). A failed name lookup is the same from every interface, so it now ends the question at once with the empty answer, without counting against the interface; a temporary lookup failure still ends that one question only.

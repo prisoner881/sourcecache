@@ -94,8 +94,8 @@ async def import_domainfinder(path: str | Path, config: Config, store: Store, *,
             base = source.negative_ttl if verdict.negative else source.ttl
             floor = source.min_ttl if source.min_ttl is not None else config.min_ttl
             lifetime = ttlmod.effective(base, config.max_ttl, stated.seconds, verdict.stated_ttl, min_ttl=floor)
-            if fetched + lifetime <= now:
-                skipped["expired under sourcecache's TTLs"] += 1
+            if fetched + lifetime <= now - source.stale_limit(config.stale_for):
+                skipped["expired too long ago to stand in for a failed lookup"] += 1
                 continue
             norm = keys.normalize(parts.scheme, host, parts.port, path_, parts.query)
             key = keys.http_key(norm)

@@ -32,6 +32,8 @@ cache:
   max_body: 512MiB          # larger answers are relayed but not stored
   honor_upstream_ttl: true  # a shorter Cache-Control max-age / Expires lowers the TTL...
   min_ttl: 1d               # ...but never below this (nor above the source's own ttl); sources may set min_ttl
+  stale_for: 30d            # expired answers are kept this long (at most 90d; sources may set stale_for) and given,
+                            # marked STALE, when the source fails, refuses or rests; never while it answers
 
 outbound:
   interfaces: []            # empty: one pseudo-interface using the system's default route
@@ -53,6 +55,8 @@ outbound:
 dns:
   listeners: []             # e.g. - 127.0.0.1:5353   (UDP and TCP); point a tool's resolver at it
   max_ttl: 7d               # answers from the ordinary resolver are cached for their records' TTL, at most this
+  stale_for: 1d             # when the resolver fails or says SERVFAIL, an answer expired at most this long ago
+                            # stands in, with a 30 s TTL (RFC 8767 serve-stale)
   # forward: 192.0.2.53     # where all other questions go; default: the system's resolver
   timeout: 1s               # per try (of 3) at a zone's server, then the ordinary resolver; answers take ~30 ms
   zones:                    # asked at their own servers, from every interface in turn, and cached

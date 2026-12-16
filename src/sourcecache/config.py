@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 MAX_TTL_CEILING = 30 * 86400  # the cache never keeps anything longer than 30 days
+MAX_STALE = 90 * 86400.0  # longest an expired answer may be kept to stand in for a failed lookup
 
 _DUR = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)?\s*$", re.I)
 _DUR_UNITS = {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800, None: 1}
@@ -106,9 +107,14 @@ class Source:
     stall: float | None = None  # no answer after this long: ask again from another interface; None = wait
     user_agent: str | None = None  # sent upstream in place of a missing or generic client User-Agent
     crtsh_database: bool = False  # crt.sh only: answer searches from its PostgreSQL database, web API as fallback
+    stale_for: float | None = None  # an expired answer stands in for a failed lookup this long; None = cache.stale_for
 
     def limits_for(self, host: str) -> Limits:
         return self.host_limits.get(host, self.limits)
+
+    def stale_limit(self, default: float) -> float:
+        """How long after expiry an answer of this source may stand in for a failed lookup."""
+        return default if self.stale_for is None else self.stale_for
 
     def matches_host(self, host: str) -> bool:
         return any(fnmatch.fnmatchcase(host, p) for p in self.hosts)
@@ -165,6 +171,8 @@ class Config:
     max_body: int = 512 * 2**20
     honor_upstream_ttl: bool = True
     min_ttl: float = 86400.0  # an upstream-stated TTL never lowers a lifetime below this
+    stale_for: float = 30 * 86400.0  # expired answers are kept this long, to stand in when a lookup fails
+    dns_stale_for: float = 86400.0  # ordinary names (RFC 8767 serve-stale): an expired answer beats none
 
     interfaces: list[Interface] = field(default_factory=list)
     public_ip_check_url: str | None = "https://checkip.amazonaws.com/"
@@ -301,6 +309,8 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         stall=None if raw.get("stall") is None else duration(raw["stall"], f"source {name}: stall"),
         user_agent=(str(raw["user_agent"]).strip() or None) if raw.get("user_agent") else None,
         crtsh_database=bool(raw.get("crtsh_database", False)),
+        stale_for=None if raw.get("stale_for") is None else min(
+            duration(raw["stale_for"], f"source {name}: stale_for"), MAX_STALE),
     )
 
 
@@ -360,6 +370,9 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.max_body = size(cache.get("max_body", "512MiB"), "cache.max_body")
     c.honor_upstream_ttl = bool(cache.get("honor_upstream_ttl", True))
     c.min_ttl = duration(cache.get("min_ttl", "1d"), "cache.min_ttl")
+    c.stale_for = duration(cache.get("stale_for", "30d"), "cache.stale_for")
+    if c.stale_for > MAX_STALE:
+        raise ConfigError("cache.stale_for: at most 90d")
 
     out = merged.get("outbound", {}) or {}
     c.interfaces = []
@@ -409,6 +422,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         c.dns_forward = _address(d["forward"], "dns.forward")
     c.dns_timeout = duration(d.get("timeout", "1s"), "dns.timeout")
     c.dns_max_ttl = min(duration(d.get("max_ttl", "7d"), "dns.max_ttl"), c.max_ttl)
+    c.dns_stale_for = min(duration(d.get("stale_for", "1d"), "dns.stale_for"), MAX_STALE)
     c.dns_zones = []
     for z in d.get("zones", []) or []:
         if not z.get("name") or not z.get("zones"):
@@ -451,3 +465,8 @@ def load(path: str | Path | None) -> Config:
     except OSError as e:
         raise ConfigError(f"{p}: {e.strerror}") from None
     return parse(_load_yaml(text, str(p)), base_dir=p.resolve().parent)
+
+
+def keep_expired(c: "Config") -> float:
+    """How long the cache keeps expired answers: the longest any of them may stand in for a failed lookup."""
+    return max([c.stale_for, c.dns_stale_for] + [s.stale_for for s in c.sources if s.stale_for is not None])

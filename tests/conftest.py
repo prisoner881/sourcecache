@@ -133,6 +133,7 @@ class WhoisUpstream(socketserver.ThreadingTCPServer):
 
     def __init__(self, addr):
         self.log: list[tuple[str, bytes]] = []
+        self.down = False  # True: close every connection without a word
 
         class H(socketserver.StreamRequestHandler):
             def handle(h):
@@ -140,6 +141,8 @@ class WhoisUpstream(socketserver.ThreadingTCPServer):
                 client = h.client_address[0]
                 self.log.append((client, data))
                 q = data.decode().strip()
+                if self.down:
+                    return
                 if q == "limited" and client == "127.0.0.1":
                     h.wfile.write(b"% Query rate limit exceeded. Try again later.\r\n")
                 elif q.startswith("nomatch"):

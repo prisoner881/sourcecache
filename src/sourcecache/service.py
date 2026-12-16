@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl
 import dns.message
 
 from . import learn, keys, ttl as ttlmod, validate
-from .config import Config, Source
+from .config import Config, Source, keep_expired
 from .dnszones import DnsZones
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
 from .outbound import OutboundPool, UpstreamError, UpstreamResponse
@@ -99,7 +99,7 @@ class Answer:
     reason: str
     headers: list[tuple[str, str]]
     body: bytes
-    cache: str  # HIT | MISS | SHARED | BYPASS | ERROR
+    cache: str  # HIT | MISS | SHARED | BYPASS | ERROR | STALE
 
 
 @dataclass
@@ -114,6 +114,7 @@ class SourceMetrics:
     not_stored: Counter = field(default_factory=Counter)
     errors: int = 0
     database: int = 0  # misses answered from a source's database (crt.sh) instead of its web API
+    stale: int = 0  # failed lookups answered with an expired answer
 
     def as_dict(self) -> dict:
         saved = self.requests - self.upstream
@@ -121,6 +122,7 @@ class SourceMetrics:
             "requests": self.requests, "hits": self.hits, "misses": self.misses, "shared": self.shared,
             "bypass": self.bypass, "upstream": self.upstream, "stored": self.stored,
             "not_stored": dict(self.not_stored), "errors": self.errors, "database": self.database,
+            "stale": self.stale,
             "upstream_saved": saved, "hit_ratio": round(self.hits / self.requests, 3) if self.requests else None,
         }
 
@@ -180,7 +182,7 @@ class CacheService:
 
     async def prune(self) -> int:
         t0 = time.time()
-        n = await self.store.prune()
+        n = await self.store.prune(keep_expired=keep_expired(self.config))
         self.last_prune = {"at": t0, "deleted": n, "seconds": round(time.time() - t0, 3)}
         if n:
             log.info("pruned %d expired answers", n)
@@ -279,11 +281,35 @@ class CacheService:
         try:
             fetched, shared = await self.coalesce(key, mm, lambda: self._fill(source, key, req, limits))
         except UpstreamError as e:
+            stale = await self._stale(source, key, req, str(e))
+            if stale is not None:
+                return stale
             mm.errors += 1
             return _error(e)
+        if fetched.status == 429 or fetched.status >= 500:
+            stale = await self._stale(source, key, req, f"HTTP {fetched.status}")
+            if stale is not None:
+                return stale
         state = "SHARED" if shared else "MISS"
         hdrs = fetched.headers + [(HEADER, f"{state}; source={source.name}")]
         return Answer(fetched.status, fetched.reason, hdrs, self._fix_doh_id(req, fetched.headers, fetched.body), state)
+
+    async def _stale(self, source: Source, key: bytes, req: ClientRequest, why: str) -> Answer | None:
+        """The last answer for key, if it expired recently enough to stand in for a failed lookup."""
+        try:
+            entry = await self.store.get(key, stale_for=source.stale_limit(self.config.stale_for))
+        except Exception:
+            log.exception("cache read failed")
+            return None
+        if entry is None:
+            return None
+        mm = self.m(source.name)
+        mm.stale += 1
+        log.info("%s %s: %s; answering with the copy from %.1f days ago", req.method, req.host, why,
+                 entry.age / 86400)
+        hdrs = entry.headers + [(HEADER, f"STALE; source={source.name}"), ("Age", str(int(entry.age))),
+                                ("Warning", '110 - "Response is Stale"')]
+        return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), "STALE")
 
     async def _fill(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
         mm = self.m(source.name)

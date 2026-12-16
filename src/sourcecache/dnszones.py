@@ -47,6 +47,7 @@ ORDINARY = "dns_lookup"  # names outside the zones
 PAYLOAD = 1232  # EDNS UDP size that is not fragmented on the way
 SERVERS_TTL = 3600.0
 FORWARD_TIMEOUT = 8.0
+STALE_TTL = 30  # RFC 8767: the TTL of an expired answer given when the resolver fails
 RESEND = 2.0
 FAILURES_BEFORE_PAUSE = 2  # questions in a row a zone's servers failed
 PAUSE = 60.0  # then the ordinary resolver answers at once for this long
@@ -133,7 +134,7 @@ class DnsZones:
         return self._reply(query, body, int(age))
 
     @staticmethod
-    def _reply(query: dns.message.Message, body: bytes, age: int) -> dns.message.Message:
+    def _reply(query: dns.message.Message, body: bytes, age: int, stale: bool = False) -> dns.message.Message:
         stored = dns.message.from_wire(body)
         reply = dns.message.make_response(query, recursion_available=True, our_payload=PAYLOAD)
         reply.set_rcode(stored.rcode())
@@ -141,7 +142,7 @@ class DnsZones:
             reply.flags |= dns.flags.AD
         for mine, theirs in ((reply.answer, stored.answer), (reply.authority, stored.authority)):
             for rrset in theirs:
-                rrset.ttl = max(0, rrset.ttl - age)
+                rrset.ttl = STALE_TTL if stale else max(0, rrset.ttl - age)
                 mine.append(rrset)
         return reply
 
@@ -205,7 +206,30 @@ class DnsZones:
         except _Unreadable as e:
             log.info("DNS %s: the resolver's reply cannot be read (%s); relaying the question as it is", request, e)
             return None
+        except (OSError, TimeoutError, asyncio.IncompleteReadError) as e:
+            stale = await self._stale(query, key, request, f"no answer ({type(e).__name__})")
+            if stale is None:
+                raise
+            return stale
+        if dns.message.from_wire(body, ignore_trailing=True).rcode() == dns.rcode.SERVFAIL:
+            stale = await self._stale(query, key, request, "SERVFAIL")
+            if stale is not None:
+                return stale
         return self._reply(query, body, 0)
+
+    async def _stale(self, query: dns.message.Message, key: bytes, request: str,
+                     why: str) -> dns.message.Message | None:
+        """RFC 8767: when the resolver fails, an answer that expired at most dns.stale_for ago, with a short TTL."""
+        try:
+            entry = await self.service.store.get(key, stale_for=self.config.dns_stale_for)
+        except Exception:
+            log.exception("cache read failed")
+            return None
+        if entry is None:
+            return None
+        self.service.m(ORDINARY).stale += 1
+        log.info("DNS %s: %s; answering with the copy from %.1f hours ago", request, why, entry.age / 3600)
+        return self._reply(query, entry.body, int(entry.age), stale=entry.expires_at <= time.time())
 
     # -- asking the zone's servers -------------------------------------------------------
     async def _name_servers(self, origin: dns.name.Name, zone: DnsZone) -> list[tuple[str, int]]:

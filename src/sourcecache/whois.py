@@ -64,6 +64,14 @@ async def read_query(reader: asyncio.StreamReader, timeout: float) -> bytes:
     return buf
 
 
+
+class _Limited(UpstreamError):
+    """Every interface tried got the server's rate-limit text (kept in ``reply``, never stored)."""
+
+    def __init__(self, reply: bytes):
+        super().__init__("rate limited on every interface tried")
+        self.reply = reply
+
 class WhoisServer:
     def __init__(self, config: Config, service: CacheService, pool: OutboundPool):
         self.config = config
@@ -120,11 +128,28 @@ class WhoisServer:
             return entry.body
         try:
             body, _ = await self.service.coalesce(key, mm, lambda: self._fill(server, query, raw, key))
+        except _Limited as e:  # every interface tried was turned away: an earlier real answer beats that text
+            return await self._stale(key, server, "rate limited") or e.reply
         except UpstreamError as e:
+            stale = await self._stale(key, server, str(e))
+            if stale is not None:
+                return stale
             mm.errors += 1
             log.info("WHOIS %s: no answer: %s", server, e)
             return b""
         return body
+
+    async def _stale(self, key: bytes, server: str, why: str) -> bytes | None:
+        try:
+            entry = await self.service.store.get(key, stale_for=self.config.stale_for)
+        except Exception:
+            log.exception("cache read failed")
+            return None
+        if entry is None:
+            return None
+        self.service.m(SOURCE).stale += 1
+        log.info("WHOIS %s: %s; answering with the copy from %.1f days ago", server, why, entry.age / 86400)
+        return entry.body
 
     def _rate_limited(self, text: str) -> bool:
         return any(p.search(text) for p in self._rate)
@@ -141,14 +166,14 @@ class WhoisServer:
             if unreachable >= UNREACHABLE_TRIES or len(tried) >= self.config.max_tries:
                 if last_limited is not None:
                     mm.not_stored["rate limited"] += 1
-                    return last_limited
+                    raise _Limited(last_limited)
                 raise UpstreamError(f"{server}: no answer on {len(tried)} interfaces")
             try:
                 iface = await self.pool.acquire(server, limits, tried)
             except AllInterfacesResting as e:
                 if last_limited is not None:
                     mm.not_stored["rate limited"] += 1
-                    return last_limited
+                    raise _Limited(last_limited) from e
                 raise UpstreamError(f"{server}: every interface is resting") from e
             tried.add(iface.name)
             mm.upstream += 1
@@ -170,9 +195,9 @@ class WhoisServer:
             finally:
                 await self.pool.release(server, iface)
             text = reply.decode("utf-8", "replace")
-            if not reply.strip():
+            if not reply.strip():  # the server closed without a word: a failure, never stored
                 mm.not_stored["empty reply"] += 1
-                return reply
+                raise UpstreamError(f"{server}: empty reply")
             if self._rate_limited(text):
                 iface.rate_limited += 1
                 stated, where = retry_time.from_body(reply, time.time())

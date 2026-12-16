@@ -332,3 +332,23 @@ def test_a_reply_that_cannot_be_read_is_passed_on_as_it_is(tmp_path, upstream, c
             assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
     run(t())
+
+
+def test_when_the_resolver_fails_an_expired_answer_stands_in(tmp_path, upstream):
+    """RFC 8767 serve-stale: for dns.stale_for after expiry, with a 30 s TTL."""
+    failing = {"on": False}
+
+    def resolver(q, c, tcp):
+        return rcode(q, dns.rcode.SERVFAIL, aa=False) if failing["on"] else txt(q, "from the resolver", ttl=1, flags=0)
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q), resolver) as (app, _, ask, zone, res):
+            assert text(await ask("example.com")) == "from the resolver"
+            await asyncio.sleep(1.2)
+            failing["on"] = True
+            r = await ask("example.com")
+            assert r.rcode() == dns.rcode.NOERROR and text(r) == "from the resolver" and r.answer[0].ttl == 30
+            assert (await ask("other.example")).rcode() == dns.rcode.SERVFAIL  # nothing to stand in
+            assert (await app.service.stats())["sources"]["dns_lookup"]["stale"] == 1
+
+    run(t())
