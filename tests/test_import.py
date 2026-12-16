@@ -27,9 +27,9 @@ def resp(status, text, ctype="application/json", **extra):
     return {"status": status, "url": "", "text": text, "headers": {"content-type": ctype, **extra}}
 
 
-def run(tmp_path, rows, before=None):
+def run(tmp_path, rows, before=None, raw=None):
     df_cache(tmp_path / "df.sqlite", rows)
-    c = config.parse({"database": {"path": "cache.sqlite"}}, base_dir=tmp_path)
+    c = config.parse({"database": {"path": "cache.sqlite"}, **(raw or {})}, base_dir=tmp_path)
 
     async def t():
         st = await SQLiteStore(c.database).open()
@@ -93,3 +93,43 @@ def test_import_keeps_newer_answers_and_charset(tmp_path):
     assert skipped["cache already holds a newer answer"] == 1
     assert b"fresh" in stored[f"GET {norm}"][6]
     assert stored["GET https://data.iana.org/rdap/x.json"][6] == '{"services": "café"}'.encode("iso-8859-1")
+
+
+def page(hops, status, text, ctype="text/html"):
+    return {"hops": [{"url": u, "status": st, "location": loc} for u, st, loc in hops],
+            "resp": {"status": status, "url": hops[-1][0], "text": text, "headers": {"content-type": ctype}}}
+
+
+def test_pages_and_crtsh_database_searches_are_imported(tmp_path):
+    rows = [
+        ("PAGE http://acme.example/", NOW - DAY, page(
+            [("http://acme.example/", 301, "https://www.acme.example/"), ("https://www.acme.example/", 200, "")],
+            200, "<html>Acme</html>")),
+        ("PAGE https://old.example/", NOW - 40 * DAY, page([("https://old.example/", 200, "")], 200, "<html>old</html>")),
+        ("PAGE https://bot.example/", NOW - DAY, page([("https://bot.example/", 403, "")], 403,
+                                                      "<html><title>Just a moment...</title></html>")),
+        ("PAGE https://big.example/", NOW - DAY, page([("https://big.example/", 200, "")], 200, "x" * 600_000)),
+        ("CTDB 50000 " + json.dumps({"O": "Acme, Inc.", "exclude": "expired"}, sort_keys=True), NOW - 4 * DAY,
+         [{"id": 7, "name_value": "Acme, Inc.", "common_name": "www.acme.example", "result_count": 1}]),
+    ]
+    (imported, skipped), stored = run(tmp_path, rows, raw={"listen": {"web": "127.0.0.1:3129"}})
+    assert imported == {"web": 2, "crtsh (database searches)": 1}
+    hop = stored["GET http://acme.example/"]
+    assert hop[0] == "web" and hop[2] == 301 and hop[6] == b""  # each redirect hop, as the web port keeps it
+    final = stored["GET https://www.acme.example/"]
+    assert final[2] == 200 and final[6] == b"<html>Acme</html>" and final[5] == NOW - DAY + 30 * DAY
+    ct = stored["GET https://crt.sh/?O=Acme%2C%20Inc.&exclude=expired&limit=50000&output=json"]
+    assert json.loads(ct[6])[0]["id"] == 7 and ct[5] == NOW - 4 * DAY + 3 * DAY  # expired: kept to stand in
+    assert skipped["web: not cacheable: a bot check's page"] == 1 and skipped["web: page may be cut off"] == 1
+    # the same answers as live requests would find them
+    from sourcecache import keys
+    assert keys.web_key(keys.normalize("https", "www.acme.example", None, "/", "")) in {
+        k for k in (await_keys(tmp_path))}
+
+
+def await_keys(tmp_path):
+    db = sqlite3.connect(tmp_path / "cache.sqlite")
+    try:
+        return [r[0] for r in db.execute("SELECT key FROM cache_entry")]
+    finally:
+        db.close()

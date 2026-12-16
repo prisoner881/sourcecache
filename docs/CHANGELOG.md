@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## Unreleased
+
+- **The import brings over domainfinder's web pages and crt.sh database searches.** Its `PAGE` entries (each redirect hop and the final page) go to the web port's cache (when `listen.web` is set), and its `CTDB` entries become the same searches with the `limit` extension, so domainfinder can run without a cache of its own and still find its earlier answers. Bot checks and pages domainfinder may have cut off (600,000 characters) are skipped; answers that expired within `stale_for` are kept to stand in.
+
 ## 0.13.0 — 2026-12-16
 
 - **crt.sh database searches with their own row limit.** `&limit=<n>` (at most 100,000) on a crt.sh search runs it on the database with that limit instead of the web API's 10,000, with up to 300 s to answer: domainfinder's database searches (50,000 rows) can now come through sourcecache instead of its own connection to port 5432 and its own cache. A cut-off answer keeps the rows earlier cut-off answers saw; when the database fails, an earlier database answer stands in, with what the web API adds, and the web API's own cut-off answer is never stored under the search. domainfinder's rules, now in one place.

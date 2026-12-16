@@ -187,7 +187,7 @@ crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts 
 
 ## Seeding from domainfinder's cache
 
-`sourcecache import-domainfinder ~/domainfinder/domainfinder-cache.sqlite` copies domainfinder's cached HTTP answers into sourcecache's cache, so the first runs of every tool start warm. It applies the same rules as a live fetch and keeps each answer's original fetch time, so nothing lives longer than it would have. `--dry-run` shows what would be imported. Run it again at any time: answers older than what the cache holds are skipped.
+`sourcecache import-domainfinder ~/domainfinder/domainfinder-cache.sqlite` copies domainfinder's cached HTTP answers into sourcecache's cache, so the first runs of every tool start warm. It applies the same rules as a live fetch and keeps each answer's original fetch time, so nothing lives longer than it would have. `--dry-run` shows what would be imported. Run it again at any time: answers older than what the cache holds are skipped. Answers that expired within `stale_for` are imported too, to stand in when a fresh lookup fails. With `listen.web` set it also brings over domainfinder's web pages (each redirect hop and the final page), and it always brings its crt.sh database searches (as the same search with `&limit=`). domainfinder's WHOIS answers are left out: one of its paths keeps only the first read of a reply.
 
 ## Admin endpoint
 
