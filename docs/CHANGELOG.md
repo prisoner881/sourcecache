@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.0 — 2026-12-16
+
+- **`Cache-Control: only-if-cached`** (RFC 9111): the stored answer, fresh or kept after expiry (marked `STALE`), and never a request upstream; a 504 marked `X-Source-Cache: NOT-CACHED` when there is none. domainfinder's re-runs answer HackerTarget from the cache only, to spend none of its quota; without a cache of its own, domainfinder asks sourcecache this way.
+
 ## 0.14.0 — 2026-12-16
 
 - **Questions for one particular nameserver go through the DNS listener too.** A question carrying EDNS option 65431 (port and IPv4 address) is put to that server itself, from the outbound interfaces in turn, and its reply is returned as the server gave it and cached per server for its records' TTL. domainfinder asks a domain's own nameservers whether they are authoritative and its registry's for the delegation (45,000 such answers in its cache); those were the last lookups it had to make, and cache, itself.

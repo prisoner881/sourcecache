@@ -102,7 +102,7 @@ class Answer:
     reason: str
     headers: list[tuple[str, str]]
     body: bytes
-    cache: str  # HIT | MISS | SHARED | BYPASS | ERROR | STALE
+    cache: str  # HIT | MISS | SHARED | BYPASS | ERROR | STALE | NOT-CACHED
 
 
 @dataclass
@@ -271,6 +271,8 @@ class CacheService:
                 return _error(e)
             return Answer(r.status, r.reason, r.headers + [(HEADER, "BYPASS")], r.body, "BYPASS")
 
+        if "only-if-cached" in req.header("cache-control").lower():
+            return await self._only_if_cached(source, key, req)
         try:
             entry = await self.store.get(key)
         except Exception:
@@ -302,6 +304,28 @@ class CacheService:
         state = "SHARED" if shared else "MISS"
         hdrs = fetched.headers + [(HEADER, f"{state}; source={source.name}")]
         return Answer(fetched.status, fetched.reason, hdrs, self._fix_doh_id(req, fetched.headers, fetched.body), state)
+
+    async def _only_if_cached(self, source: Source, key: bytes, req: ClientRequest) -> Answer:
+        """``Cache-Control: only-if-cached`` (RFC 9111): the stored answer, fresh or kept after expiry, and
+        never a request upstream; 504 when there is none. domainfinder's re-runs ask HackerTarget this way,
+        so a re-run does not spend its quota."""
+        mm = self.m(source.name)
+        try:
+            entry = await self.store.get(key, stale_for=source.stale_limit(self.config.stale_for))
+        except Exception:
+            log.exception("cache read failed")
+            entry = None
+        if entry is None:
+            return Answer(504, "Gateway Timeout", [("Content-Type", "text/plain"), (HEADER, "NOT-CACHED")],
+                          b"sourcecache: not in the cache (only-if-cached)\n", "NOT-CACHED")
+        fresh = entry.expires_at > time.time()
+        if fresh:
+            mm.hits += 1
+        else:
+            mm.stale += 1
+        state = "HIT" if fresh else "STALE"
+        hdrs = entry.headers + [(HEADER, f"{state}; source={source.name}"), ("Age", str(int(entry.age)))]
+        return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), state)
 
     def _web_options(self, source: Source | None) -> dict:
         """The web port's pages: their own size limit, shorter timeouts, few tries for a dead site."""

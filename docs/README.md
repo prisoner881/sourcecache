@@ -126,7 +126,8 @@ At start-up, `serve` asks `public_ip_check.url` which public address each interf
 - **Not cached.** Requests with credentials (Authorization, Cookie or API-key headers; `key`, `apikey`, `token` and similar query parameters), Range requests, methods other than GET, and paths no source covers on a host a source names. They are still sent through the balanced interfaces. DoH POSTs are the one cached POST: keyed on the query, with the message ID ignored.
 - **Keys.** The normalised URL: lower-case host, default port dropped, query parameters sorted, headers ignored. `?q=x&output=json` and `?output=json&q=x` are the same request.
 - **Merging.** Identical requests in flight share one upstream fetch. A fetch carries on after the tool gives up (mailchecker waits only 20 s for crt.sh), so the next attempt is a hit.
-- **Response headers.** `X-Source-Cache: HIT|MISS|SHARED|BYPASS|ERROR|STALE; source=<name>`, plus `Age` on hits and stale answers.
+- **Only from the cache.** A request with `Cache-Control: only-if-cached` gets the stored answer (fresh, or expired and still kept, marked `STALE`) and never goes upstream; a 504 marked `X-Source-Cache: NOT-CACHED` when there is none.
+- **Response headers.** `X-Source-Cache: HIT|MISS|SHARED|BYPASS|ERROR|STALE|NOT-CACHED; source=<name>`, plus `Age` on hits and stale answers.
 - **`no-store`.** By default, `Cache-Control: no-store`/`no-cache` from a source is ignored and a positive `max-age` still shortens the TTL. Public APIs often send these headers for reasons unrelated to how long the data stays valid. `honor_no_store: true` on a source changes that.
 
 ## Configuration

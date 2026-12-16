@@ -583,3 +583,22 @@ def test_uncached_paths_on_a_cached_host_are_forwarded(tmp_path, upstream):
             assert upstream.count("/common/discovery") == 2
 
     run(t())
+
+
+def test_only_if_cached_never_goes_upstream(tmp_path, upstream):
+    """RFC 9111 only-if-cached: domainfinder's re-runs ask HackerTarget this way, to spend no quota."""
+    async def t():
+        extra = {"cache": {"min_ttl": "0s", "stale_for": "1h"}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            only = {"Cache-Control": "only-if-cached"}
+            r = await c.get("https://crt.sh/?q=never&output=json", headers=only)
+            assert r.status_code == 504 and r.headers["x-source-cache"] == "NOT-CACHED" and upstream.count() == 0
+            url = "https://crt.sh/?q=kept&output=json&maxage=1"
+            first = await c.get(url)
+            r = await c.get(url, headers=only)
+            assert r.headers["x-source-cache"].startswith("HIT") and r.content == first.content
+            await asyncio.sleep(1.2)
+            r = await c.get(url, headers=only)  # expired, kept: given, marked, not asked again
+            assert r.headers["x-source-cache"].startswith("STALE") and upstream.count("q=kept") == 1
+
+    run(t())
