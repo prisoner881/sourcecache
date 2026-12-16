@@ -352,3 +352,37 @@ def test_when_the_resolver_fails_an_expired_answer_stands_in(tmp_path, upstream)
             assert (await app.service.stats())["sources"]["dns_lookup"]["stale"] == 1
 
     run(t())
+
+
+def test_a_question_for_one_server_is_asked_there_and_cached_per_server(tmp_path, upstream):
+    """domainfinder asks a domain's own nameservers (authoritative?) and its registry's (the delegation)."""
+    import socket as _socket
+    import struct as _struct
+
+    from sourcecache.dnszones import DIRECT_OPTION
+
+    def own(q, c, tcp):  # an authoritative NS answer, or a referral when asked without recursion
+        r = dns.message.make_response(q)
+        if q.flags & dns.flags.RD:
+            r.flags |= dns.flags.AA
+            r.answer.append(dns.rrset.from_text(q.question[0].name, 600, "IN", "NS", "ns1.example.net."))
+        else:
+            r.authority.append(dns.rrset.from_text(q.question[0].name, 900, "IN", "NS", "ns9.example.net."))
+        return r
+
+    async def t():
+        server = FakeDns(own)
+        async with server.serving(), setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, zone, res):
+            opt = dns.edns.GenericOption(DIRECT_OPTION, _struct.pack("!H", server.port) + _socket.inet_aton("127.0.0.1"))
+            r1 = await ask("acme.example", "NS", use_edns=0, options=[opt])
+            assert r1.flags & dns.flags.AA and r1.answer[0][0].to_text() == "ns1.example.net."
+            assert any(o.otype == DIRECT_OPTION for o in r1.options)  # the cache asked: echoed
+            r2 = await ask("acme.example", "NS", use_edns=0, options=[opt])
+            assert r2.answer[0][0].to_text() == "ns1.example.net." and len(server.asked) == 1  # cached
+            r3 = await ask("acme.example", "NS", use_edns=0, options=[opt], flags=0)  # no recursion: the referral
+            assert not r3.answer and r3.authority[0][0].to_text() == "ns9.example.net." and len(server.asked) == 2
+            assert res.asked == []  # never the ordinary resolver
+            st = (await app.service.stats())["sources"]["dns_direct"]
+            assert st["requests"] == 3 and st["hits"] == 1 and st["stored"] == 2
+
+    run(t())

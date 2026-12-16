@@ -2,7 +2,9 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
-## Unreleased
+## 0.14.0 — 2026-12-16
+
+- **Questions for one particular nameserver go through the DNS listener too.** A question carrying EDNS option 65431 (port and IPv4 address) is put to that server itself, from the outbound interfaces in turn, and its reply is returned as the server gave it and cached per server for its records' TTL. domainfinder asks a domain's own nameservers whether they are authoritative and its registry's for the delegation (45,000 such answers in its cache); those were the last lookups it had to make, and cache, itself.
 
 - **The import brings over domainfinder's web pages and crt.sh database searches.** Its `PAGE` entries (each redirect hop and the final page) go to the web port's cache (when `listen.web` is set), and its `CTDB` entries become the same searches with the `limit` extension, so domainfinder can run without a cache of its own and still find its earlier answers. Bot checks and pages domainfinder may have cut off (600,000 characters) are skipped; answers that expired within `stale_for` are kept to stand in.
 

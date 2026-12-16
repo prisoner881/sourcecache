@@ -36,7 +36,7 @@ import dns.rdataclass
 import dns.rdatatype
 
 from . import httpio, keys, ttl as ttlmod
-from .config import Config, DnsZone
+from .config import Config, DnsZone, Limits
 from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
 from .store import Entry
 
@@ -44,6 +44,9 @@ log = logging.getLogger(__name__)
 
 SOURCE = "dns"
 ORDINARY = "dns_lookup"  # names outside the zones
+DIRECT = "dns_direct"  # questions a tool puts to one particular server (a domain's own, its registry's)
+DIRECT_OPTION = 65431  # EDNS option (local-use range): port (2 bytes) + IPv4 address of the server to ask
+DIRECT_NEGATIVE_TTL = 3600.0  # a reply without records (a referral without TTLs, an empty answer)
 PAYLOAD = 1232  # EDNS UDP size that is not fragmented on the way
 SERVERS_TTL = 3600.0
 FORWARD_TIMEOUT = 8.0
@@ -232,6 +235,92 @@ class DnsZones:
         return self._reply(query, entry.body, int(entry.age), stale=entry.expires_at <= time.time())
 
     # -- asking the zone's servers -------------------------------------------------------
+    # -- questions for one particular server ----------------------------------------------
+    async def directed(self, query: dns.message.Message, server: tuple[str, int]) -> dns.message.Message:
+        """The reply of ``server`` itself to the question, as it gave it (flags, authority section and all),
+        from the cache or asked from an outbound interface. Tools ask a domain's own nameservers whether
+        they are authoritative, and its registry's for the delegation: the answer depends on the server,
+        so it is cached per server. The option is echoed back, so the tool knows the cache asked."""
+        q = query.question[0]
+        rd, dnssec = bool(query.flags & dns.flags.RD), bool(query.ednsflags & dns.flags.DO)
+        request = (f"dns://{server[0]}:{server[1]}/{q.name.to_text(True).lower()}/{dns.rdatatype.to_text(q.rdtype)}"
+                   f"{'?rd' if rd else ''}{'?dnssec' if dnssec else ''}")
+        key = keys.dns_key(request)
+        mm = self.service.m(DIRECT)
+        mm.requests += 1
+        try:
+            entry = await self.service.store.get(key)
+        except Exception:
+            log.exception("cache read failed; asking the server")
+            entry = None
+        if entry is not None:
+            mm.hits += 1
+            return _as_reply_to(query, entry.body, server)
+        try:
+            body, _ = await self.service.coalesce(
+                key, mm, lambda: self._fill_directed(server, q.name, q.rdtype, rd, dnssec, request, key))
+        except (OSError, TimeoutError, UpstreamError, dns.exception.DNSException) as e:
+            try:
+                entry = await self.service.store.get(key, stale_for=self.config.dns_stale_for)
+            except Exception:
+                entry = None
+            if entry is None:
+                mm.errors += 1
+                raise UpstreamError(f"{server[0]}: {e}") from e
+            mm.stale += 1
+            log.info("DNS %s: %s; answering with the copy from %.1f hours ago", request, e, entry.age / 3600)
+            return _as_reply_to(query, entry.body, server)
+        return _as_reply_to(query, body, server)
+
+    async def _fill_directed(self, server: tuple[str, int], name, rdtype, rd: bool, dnssec: bool, request: str,
+                             key: bytes) -> bytes:
+        mm = self.service.m(DIRECT)
+        host = server[0]
+        if len(self.pool.web_hosts) < 500_000:  # thousands of nameservers: left out of what is learned, like sites
+            self.pool.web_hosts.add(host)
+        limits = Limits(concurrency=4, interval=0.0)
+        tried: set[str] = set()
+        why = "no answer"
+        for _ in range(3):
+            try:
+                iface = await self.pool.acquire(host, limits, tried)
+            except AllInterfacesResting as e:
+                raise UpstreamError(f"{why}; every interface is resting for {host}") from e
+            tried.add(iface.name)
+            mm.upstream += 1
+            try:
+                reply = await self._ask(iface, server, name, rdtype, dnssec, recursion=rd)
+            except (OSError, TimeoutError, UpstreamError, dns.exception.DNSException) as e:
+                iface.errors += 1
+                why = f"{type(e).__name__}"
+                self.pool.refused(host, iface, 15.0, kind="connect_error", retry_from="default", detail=why,
+                                  source=DIRECT)
+                continue
+            finally:
+                await self.pool.release(host, iface)
+            if reply.rcode() == dns.rcode.REFUSED:
+                why = "refused"
+                self.pool.refused(host, iface, self.config.default_cooldown, kind="blocked", retry_from="default",
+                                  detail=why, source=DIRECT)
+                continue
+            self.pool.note(host, iface, "ok")
+            body = reply.to_wire(max_size=65535)
+            ttls = [rrset.ttl for section in (reply.answer, reply.authority) for rrset in section]
+            life = min(min(ttls) if ttls else DIRECT_NEGATIVE_TTL, self.config.dns_max_ttl)
+            if reply.rcode() in (dns.rcode.NOERROR, dns.rcode.NXDOMAIN) and life >= 1:
+                now = time.time()
+                try:
+                    await self.service.store.put(Entry(
+                        key=key, source=DIRECT, host=host, request=request, status=200, headers=[], body=body,
+                        fetched_at=now, expires_at=now + life, negative=not reply.answer))
+                    mm.stored += 1
+                except Exception:
+                    log.exception("cache write failed for %s", request)
+            else:
+                mm.not_stored[dns.rcode.to_text(reply.rcode())] += 1
+            return body
+        raise UpstreamError(why)
+
     async def _name_servers(self, origin: dns.name.Name, zone: DnsZone) -> list[tuple[str, int]]:
         if zone.servers:
             return zone.servers
@@ -311,9 +400,9 @@ class DnsZones:
             return body
         raise UpstreamError(why)
 
-    async def _ask(self, iface, server, name, rdtype, dnssec) -> dns.message.Message:
+    async def _ask(self, iface, server, name, rdtype, dnssec, recursion: bool = False) -> dns.message.Message:
         q = dns.message.make_query(name, rdtype, use_edns=0, payload=PAYLOAD, want_dnssec=dnssec,
-                                   flags=0)  # no recursion: this is the zone's own server
+                                   flags=dns.flags.RD if recursion else 0)  # the zone's own server: no recursion
         wire = q.to_wire()
 
         def ours(data: bytes) -> bool:
@@ -405,6 +494,14 @@ class DnsServer:
         if query is not None:
             if query.flags & dns.flags.QR:
                 return None  # a reply, not a question
+            server = _directed_to(query)
+            if server is not None:
+                try:
+                    reply = await self.zones.directed(query, server)
+                except (OSError, TimeoutError, UpstreamError, dns.exception.DNSException) as e:
+                    log.info("DNS question for %s:%d failed: %s", *server, e)
+                    return _servfail(query, echo=server)
+                return _fit(reply, 65535 if tcp else max(512, query.payload if query.edns >= 0 else 512))
             try:
                 reply = await self.zones.answer(query) or await self.zones.ordinary(query, self._relay)
                 if reply is not None:
@@ -458,6 +555,38 @@ class _Udp(asyncio.DatagramProtocol):
 
     def datagram_received(self, data: bytes, addr) -> None:
         self.server.datagram(self.transport, data, addr)
+
+
+def _directed_to(query: dns.message.Message) -> tuple[str, int] | None:
+    """The server a question is meant for (the DIRECT_OPTION), or None for an ordinary question."""
+    if query.edns < 0 or len(query.question) != 1:
+        return None
+    for o in query.options:
+        if o.otype == DIRECT_OPTION:
+            data = getattr(o, "data", b"")
+            if len(data) == 6:
+                return socket.inet_ntoa(data[2:]), struct.unpack("!H", data[:2])[0]
+    return None
+
+
+def _echo(server: tuple[str, int]) -> dns.edns.GenericOption:
+    return dns.edns.GenericOption(DIRECT_OPTION, struct.pack("!H", server[1]) + socket.inet_aton(server[0]))
+
+
+def _as_reply_to(query: dns.message.Message, body: bytes, server: tuple[str, int]) -> dns.message.Message:
+    """The server's reply (stored or fresh) as the answer to this client's question: its ID, the option echoed."""
+    reply = dns.message.from_wire(body, raise_on_truncation=False)
+    reply.id = query.id
+    reply.use_edns(0, reply.ednsflags, max(512, query.payload if query.edns >= 0 else 512), options=[_echo(server)])
+    return reply
+
+
+def _servfail(query: dns.message.Message, echo: tuple[str, int] | None = None) -> bytes:
+    reply = dns.message.make_response(query, recursion_available=True)
+    reply.set_rcode(dns.rcode.SERVFAIL)
+    if echo is not None:
+        reply.use_edns(0, 0, max(512, query.payload if query.edns >= 0 else 512), options=[_echo(echo)])
+    return reply.to_wire()
 
 
 def _fit(reply: dns.message.Message, size: int) -> bytes:

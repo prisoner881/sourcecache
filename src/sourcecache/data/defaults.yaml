@@ -59,6 +59,9 @@ dns:
   max_ttl: 7d               # answers from the ordinary resolver are cached for their records' TTL, at most this
   stale_for: 1d             # when the resolver fails or says SERVFAIL, an answer expired at most this long ago
                             # stands in, with a 30 s TTL (RFC 8767 serve-stale)
+  # A question carrying EDNS option 65431 (port + IPv4 address) is put to that server itself, from an
+  # outbound interface, and its reply cached per server (domainfinder's questions to a domain's own and
+  # its registry's nameservers); the option is echoed back.
   # forward: 192.0.2.53     # where all other questions go; default: the system's resolver
   timeout: 1s               # per try (of 3) at a zone's server, then the ordinary resolver; answers take ~30 ms
   zones:                    # asked at their own servers, from every interface in turn, and cached
