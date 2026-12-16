@@ -463,6 +463,8 @@ class OutboundPool:
                 resp = await self._send(iface, method, url, headers, body, host, stall if stalls < 2 else None,
                                         max_body=max_body, timeout=timeout)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                if _no_such_name(e):  # the same from every interface: ask none of the others, count against none
+                    raise UpstreamError(f"{host}: no such host", 502) from e
                 self.refresh_addresses()
                 if iface.address != address:  # our address changed under the request: not the host's doing
                     tried.discard(iface.name)
@@ -739,6 +741,19 @@ class OutboundPool:
             "resting": resting,
             "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
+
+
+def _no_such_name(e: BaseException) -> bool:
+    """The host's name does not exist (a failed lookup, not a refused connection)."""
+    seen = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, socket.gaierror) and e.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", -5)):
+            return True
+        if "[Errno -2] Name or service not known" in str(e) or "[Errno -5] No address associated" in str(e):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def _is_browser_check(resp: UpstreamResponse) -> bool:

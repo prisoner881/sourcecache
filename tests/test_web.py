@@ -78,3 +78,15 @@ def test_large_pages_are_refused_and_dead_sites_fail_fast(tmp_path, upstream):
                 assert r.status_code in (502, 504) and r.headers["x-source-cache"] == "ERROR"
 
     run(t())
+
+
+def test_a_site_whose_name_does_not_exist_is_asked_once_and_counts_against_no_address(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, ports, ctx):
+            async with web_client(ports, ctx) as w:
+                r = await w.get("http://no-such-site.invalid/")
+                assert r.status_code == 502 and r.headers["x-source-cache"] == "ERROR" and b"no such host" in r.content
+            await app.pool.flush_refusals()
+            assert not [e for e in await app.store.refusals(0) if e["host"] == "no-such-site.invalid"]
+
+    run(t())
