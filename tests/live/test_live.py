@@ -135,6 +135,10 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
         get(live, url)
     rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry WHERE fetched_at >= ?",
                     live.started - 1)  # this run's answers (the cache also holds older runs' and imports)
+    # the database is shared with the running service (other settings, e.g. DoH without the floor):
+    # judge only the HTTP answers this test asked for
+    asked = [u.split("://", 1)[1] for u in fresh + [c[0] for c in CACHED]]
+    rows = [r for r in rows if r[0] in ("dns", "dns_lookup", "whois") or any(a in r[1] for a in asked)]
     assert rows
     by_source = {s.name: s for s in live.config.sources}
     for source, request, lifetime in rows:
