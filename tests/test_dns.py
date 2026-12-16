@@ -5,7 +5,10 @@ import base64
 import contextlib
 import struct
 
+import pytest
+
 import dns.asyncquery
+import dns.exception
 import dns.edns
 import dns.flags
 import dns.message
@@ -313,5 +316,19 @@ def test_a_lost_question_is_sent_again(tmp_path, upstream, monkeypatch):
     async def t():
         async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q), drops_the_first) as (app, _, ask, *_r):
             assert text(await ask("example.com")) == "second time" and len(seen) == 2
+
+    run(t())
+
+
+def test_a_reply_that_cannot_be_read_is_passed_on_as_it_is(tmp_path, upstream, caplog):
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, zone, resolver):
+            whole = resolver.reply
+            resolver.reply = lambda wire, client, tcp: whole(wire, client, tcp)[:-3]  # the last record cut short
+            with pytest.raises(dns.exception.DNSException):  # the resolver's own bytes, not a server failure
+                await ask("example.com")
+            st = (await app.service.stats())["sources"]["dns_lookup"]
+            assert st["not_stored"] == {"unreadable reply": 1} and st["errors"] == 0
+            assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
     run(t())

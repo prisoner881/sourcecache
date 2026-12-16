@@ -66,6 +66,10 @@ def system_resolver() -> str:
     return "127.0.0.1"
 
 
+
+class _Unreadable(Exception):
+    """The ordinary resolver's reply is not one dnspython can read."""
+
 class DnsZones:
     """Answers questions below the configured zones, from the cache or the zones' own servers."""
 
@@ -172,10 +176,14 @@ class DnsZones:
                                          flags=dns.flags.RD | dns.flags.AD | cd)
             wire = ask.to_wire()
             body = await relay(wire, False)
-            got = dns.message.from_wire(body, raise_on_truncation=False, ignore_trailing=True)
-            if got.flags & dns.flags.TC:
-                body = await relay(wire, True)
-                got = dns.message.from_wire(body)
+            try:
+                got = dns.message.from_wire(body, raise_on_truncation=False, ignore_trailing=True)
+                if got.flags & dns.flags.TC:
+                    body = await relay(wire, True)
+                    got = dns.message.from_wire(body)
+            except dns.exception.DNSException as e:  # a reply dnspython cannot read: pass the client's own
+                mm.not_stored["unreadable reply"] += 1  # question through as it is
+                raise _Unreadable(str(e)) from e
             if not ask.is_response(got):
                 raise UpstreamError("the resolver's reply does not match the question")
             info = ttlmod.from_dns_wire(body)
@@ -192,7 +200,11 @@ class DnsZones:
             except Exception:
                 log.exception("cache write failed for %s", request)
             return body
-        body, _ = await self.service.coalesce(key, mm, fill)
+        try:
+            body, _ = await self.service.coalesce(key, mm, fill)
+        except _Unreadable as e:
+            log.info("DNS %s: the resolver's reply cannot be read (%s); relaying the question as it is", request, e)
+            return None
         return self._reply(query, body, 0)
 
     # -- asking the zone's servers -------------------------------------------------------
