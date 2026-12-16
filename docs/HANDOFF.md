@@ -82,7 +82,7 @@ The goal (owner, 14 Dec 2026): run all five tools through sourcecache, once it i
 | structurefinder | 15 Dec 2026, branch `feature/source-proxy` (0.22.0): 2 organizations, identical output | Merge the branch |
 | hypermass | No | See below |
 
-3. **Switch domainfinder's batch** first, then the others.
+3. **Switch domainfinder's batch** first, then the others. Started 15 Dec 2026: sourcecache runs as a permanent user service (`sourcecache.service`, its own configuration and CA, the shared cache database), domainfinder's `.env` points at it, and domainfinder's branch `feature/source-proxy` waits for domainfinder's own release procedure.
    Later, only when the owner gives the go-ahead, domainfinder stops keeping its own cache. Its cache on 14 Dec 2026, and what is missing here:
 
    | In domainfinder's cache | Entries | Here |
