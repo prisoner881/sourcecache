@@ -81,3 +81,54 @@ direct. Every loss came from crt.sh's database being unreachable or too slow
 sources that could now be asked live. Once its cache is warm, sourcecache
 answers about four in five source questions itself, and a run is about a fifth
 faster.
+
+---
+
+# Part 2: domainfinder with no cache of its own
+
+Run Dec 16, 2026, 10:22 to 11:36 AM EST, sourcecache 0.15.0.
+
+The owner decided that sourcecache should be the one cache for the tools, so domainfinder can drop its own (sourcecache 0.11.0 to 0.15.0). This test ran domainfinder 1.9.25 plus branch `feature/one-cache` with `--no-cache`, so it kept nothing between or within runs. Five settings sent everything through sourcecache:
+- source lookups and WHOIS
+- crt.sh database searches (with domainfinder's 50,000-row limit)
+- the candidates' web pages (the web port)
+- DNS, and questions to particular nameservers
+
+Before the run, sourcecache imported domainfinder's cache: 160,834 answers, including 124,980 web pages and redirect hops and 1,590 crt.sh database searches. The same 15 companies ran twice each.
+
+## Results
+
+| | Direct (`b12`) | Part 1, run 1 | Part 2, run 1 | Part 2, run 2 |
+|---|---|---|---|---|
+| domainfinder's own cache | full | empty | **none (`--no-cache`)** | **none** |
+| Total time | 4,638 s | 4,640 s | **2,578 s (44% faster)** | **1,757 s (62% faster)** |
+| Source lookups answered from sourcecache's cache | — | 57% | **77%** (4,803 of 6,263) | **81%** (5,102 of 6,286) |
+| Web pages answered from sourcecache's cache | — | — | 74% (3,382 of 4,570) | 86% (3,943 of 4,585) |
+| Owned domains | 788 | 1,381 | 1,438 | 1,439 |
+| Owned domains lost against direct | — | 40 | **0** | **0** |
+| Owned domains gained against direct | — | 633 | 650 | 651 |
+
+All 30 runs exited 0.
+
+## Findings
+
+**Speed.** With no cache of its own, domainfinder was 44% faster than the direct batch on the first run and 62% faster on the second. The direct batch had a full cache of its own.
+
+**No losses.** In part 1, all 40 losses came from crt.sh's database failing. In part 2, crt.sh's database answered 79 searches through sourcecache on the first run. When it failed, an earlier stored answer stood in 11 times, and the web API was the fallback once, so nothing was lost.
+
+**Gains, all with strong evidence:**
+- **labcorp.com +472, hilton.com +159, ssa.gov +1:** HackerTarget asked live, as in part 1.
+- **hilton.com, 14 more than part 1:** the Hilton Grand Vacations cluster (hgv.com, elaralasvegas.com, elararesort.com and others), found through names on Hilton's certificates. These domains redirect to Hilton's sites, use Hilton's DNS, and have certificates issued to Hilton Grand Vacations Inc. The direct batch had rejected hgv.com.
+- **netflix.com +2 (kaijubox.com, nflximg.net), nucor.com +1 (djjbrokerage.com):** moved from review to owned, because crt.sh's organization search answered and showed current certificates issued to Netflix and Nucor Corporation.
+- **republicservices.com +1 (republicservices.digital):** a WHOIS answer through sourcecache showed a technical contact email at republicservices.com.
+
+**Web pages.** 569 page requests on the first run reached a site that did not answer, and domainfinder counted each as no answer. Most were candidate domains whose names no longer resolve. sourcecache 0.15.1 now asks those once instead of from two addresses. No page needed a stand-in copy in this test.
+
+## Conclusion
+
+domainfinder can drop its own cache. With sourcecache as the only cache, results were the same or better on every company, nothing was lost, and runs were 44 to 62% faster than the direct batch. Those were domainfinder's three main uses of its own cache:
+- fallback answers when a source fails
+- crt.sh answers kept across runs
+- copies of pages
+
+HackerTarget's cache-only mode for re-runs now asks sourcecache with `only-if-cached`.
