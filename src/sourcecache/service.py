@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import re
 import time
@@ -25,6 +26,7 @@ import dns.message
 from . import learn, keys, ttl as ttlmod, validate
 from .config import Config, Source, keep_expired
 from .dnszones import DnsZones
+from . import crtsh_db
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
 from .outbound import OutboundPool, UpstreamError, UpstreamResponse
 from .store import Entry, Store
@@ -335,16 +337,25 @@ class CacheService:
         mm.upstream += 1
         if source.crtsh_database and req.method == "GET":
             sql = crtsh_translate(req.path, req.query)
+            limit = crtsh_db.requested_limit(req.query) if sql is not None else None
             if sql is not None:
                 try:
-                    db = await self.crtsh.fetch(*sql)
+                    db = await self.crtsh.fetch(*sql, timeout=crtsh_db.LIMIT_QUERY_TIMEOUT if limit
+                                                else crtsh_db.QUERY_TIMEOUT)
                 except Exception:  # noqa: BLE001 - whatever went wrong, the web API can still answer
                     log.exception("crt.sh database route failed; asking the web API")
                     db = None
                 if db is not None:
                     mm.database += 1
+                    if limit and crtsh_db.truncated(db.body, limit):
+                        earlier = await self._earlier(source, key)
+                        if earlier is not None:
+                            db.body = crtsh_db.merge_earlier(db.body, earlier.body,
+                                                             current_only="exclude=expired" in req.query)
                     await self._maybe_store(source, key, req, db)
                     return _Fetched(db.status, db.reason, db.headers, db.body)
+            if limit is not None:
+                return await self._crtsh_web_for_limit(source, key, req, limits)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                                       req.body, limits, self._rate_limit_check(source, req),
                                                       source=source.name if source else None,
@@ -353,6 +364,40 @@ class CacheService:
                                                       **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
+
+    async def _earlier(self, source: Source, key: bytes):
+        try:
+            return await self.store.get(key, stale_for=source.stale_limit(self.config.stale_for))
+        except Exception:
+            log.exception("cache read failed")
+            return None
+
+    async def _crtsh_web_for_limit(self, source: Source, key: bytes, req: ClientRequest, limits) -> _Fetched:
+        """A search with its own row limit when the database cannot answer: the web API's answer stops at
+        10,000 rows, so it is never stored under that search. An earlier database answer beats it, with the
+        certificates the web API adds (domainfinder's rule)."""
+        url = req.url.split("?", 1)[0] + "?" + crtsh_db.without_limit(req.query)
+        earlier = await self._earlier(source, key)
+        try:
+            r = await self.pool.request("GET", url, upstream_headers(source, req.headers), None, limits,
+                                        self._rate_limit_check(source, req), source=source.name,
+                                        not_found=source.negative_status, stall=source.stall)
+        except UpstreamError:
+            if earlier is None:
+                raise
+            r = None
+        web_ok = r is not None and r.status == 200 and validate.check(
+            source, r.status, r.header_map(), r.body, req.host, req.path).store
+        if earlier is not None:
+            rows = json.loads(earlier.body)
+            ids = {row.get("id") for row in rows}
+            added = [row for row in json.loads(r.body) if row.get("id") not in ids] if web_ok else []
+            body = json.dumps(rows + added, separators=(",", ":"), ensure_ascii=False).encode()
+            self.m(source.name).stale += 1
+            return _Fetched(200, "OK", [("Content-Type", "application/json"), ("Age", str(int(earlier.age))),
+                                        ("X-Crtsh-Route", "database (earlier answer)" + (" + web" if added else ""))],
+                            body)
+        return _Fetched(r.status, r.reason, r.headers + ([("X-Crtsh-Route", "web")] if web_ok else []), r.body)
 
     async def _own_dns_zone(self, req: ClientRequest) -> UpstreamResponse | None:
         """A DNS-over-HTTPS question (RFC 8484) below one of ``dns.zones``: answered from the zone's own

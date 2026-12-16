@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.13.0 — 2026-12-16
+
+- **crt.sh database searches with their own row limit.** `&limit=<n>` (at most 100,000) on a crt.sh search runs it on the database with that limit instead of the web API's 10,000, with up to 300 s to answer: domainfinder's database searches (50,000 rows) can now come through sourcecache instead of its own connection to port 5432 and its own cache. A cut-off answer keeps the rows earlier cut-off answers saw; when the database fails, an earlier database answer stands in, with what the web API adds, and the web API's own cut-off answer is never stored under the search. domainfinder's rules, now in one place.
+
 ## 0.12.0 — 2026-12-16
 
 - **The web port: company web pages, fetched and cached.** The owner decided on 16 Dec 2026 that the web pages domainfinder, structurefinder, mailchecker and dnschecker read may be fetched and cached by sourcecache (hypermass's active traffic keeps its own active-proxy-egress). `listen.web` opens a second proxy port for them; the proxy port stays sources-only. Pages are spread over the outbound interfaces, redirects are passed on hop by hop, the tool's User-Agent is kept, and a page lives 30 days (`web.ttl`). Bot checks, 429s and 5xx answers are never stored; a copy at most 7 days old (`web.stale_for`) stands in for them and for a dead site, and a bot check is never retried from another address. A site that refuses connections fails after 2 interfaces with a 502 marked `X-Source-Cache: ERROR`. Sites are left out of what is learned. This takes over domainfinder's page cache, its largest part (56,000 pages).

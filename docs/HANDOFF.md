@@ -1,6 +1,6 @@
 # sourcecache — Handoff
 
-As of 16 Dec 2026, version 0.12.0.
+As of 16 Dec 2026, version 0.13.0.
 
 ## Purpose and status
 

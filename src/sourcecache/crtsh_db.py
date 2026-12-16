@@ -13,6 +13,11 @@ and order, and rows formatted as the web API formats them:
   /?O=<organisation>&output=json     [&exclude=expired] [&deduplicate=Y]
   /?d=<certificate id>               (PEM, as application/pkix-cert)
 
+One extension the web API does not have: ``&limit=<n>`` (at most 100,000) on a search runs it with
+that row limit instead of the web API's 10,000 (domainfinder's database searches use 50,000). Such a
+search is answered from the database only; when the database fails, the web API's answer (cut off at
+10,000) is given but not stored, marked ``X-Crtsh-Route: web``.
+
 Anything else goes to the web API unchanged. Any database failure (cannot connect,
 connection limit, statement timeout) sends that request to the web API; three failures
 in a row turn the database off for a while. Connections go through the outbound
@@ -26,7 +31,7 @@ import json
 import logging
 import re
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from .config import Limits
 from .outbound import OutboundPool, OutIface, UpstreamError, UpstreamResponse
@@ -38,6 +43,9 @@ HOST, PORT, USER, DBNAME = "crt.sh", 5432, "guest", "certwatch"
 POOL_HOST = "crt.sh:5432"  # the database's own per-interface limits and rest state
 LIMITS = Limits(concurrency=1, interval=0.0)  # crt.sh limits guest connections per address
 QUERY_TIMEOUT = 90.0
+LIMIT_QUERY_TIMEOUT = 300.0  # a search with its own row limit (domainfinder waits this long for one)
+WEB_LIMIT = 10_000  # the web API's row limit
+MAX_LIMIT = 100_000
 CONNECT_TIMEOUT = 15.0
 FAILURES_BEFORE_PAUSE = 3
 PAUSE = 600.0
@@ -75,7 +83,7 @@ SEARCH_SQL = """WITH ci AS (
                   FROM certificate_and_identities cai{join}
                   WHERE plainto_tsquery('certwatch', $1) @@ identities(cai.CERTIFICATE)
                       AND {identity}{expiry}{dedup}
-                  LIMIT 10000
+                  LIMIT {limit}
              ) sub
         GROUP BY sub.CERTIFICATE
 )
@@ -113,7 +121,10 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     if len(kinds) != 1 or params.get("output") != "json":
         return None
     kind = kinds[0]
-    if set(params) - {kind, "output", "exclude", "deduplicate"}:
+    if set(params) - {kind, "output", "exclude", "deduplicate", "limit"}:
+        return None
+    limit = requested_limit(query)
+    if "limit" in params and limit is None:
         return None
     if params.get("exclude", "expired") != "expired" or params.get("deduplicate", "Y") != "Y":
         return None
@@ -129,8 +140,53 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
         return None
     dedup = "deduplicate" in params
     sql = SEARCH_SQL.format(identity=_IDENTITY[kind], expiry=_EXPIRY if "exclude" in params else "",
-                            join=_DEDUP_JOIN if dedup else "", dedup=_DEDUP_WHERE if dedup else "")
+                            join=_DEDUP_JOIN if dedup else "", dedup=_DEDUP_WHERE if dedup else "",
+                            limit=limit or WEB_LIMIT)
     return ("search", sql, [value])
+
+
+def requested_limit(query: str) -> int | None:
+    """The row limit a search asks for with sourcecache's ``limit`` extension; None without (or a bad one)."""
+    values = [v for k, v in parse_qsl(query, keep_blank_values=True) if k == "limit"]
+    if len(values) != 1 or not values[0].isdigit() or not 1 <= int(values[0]) <= MAX_LIMIT:
+        return None
+    return int(values[0])
+
+
+def without_limit(query: str) -> str:
+    """The same search for the web API, which has no ``limit``."""
+    return urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != "limit"])
+
+
+def truncated(body: bytes, limit: int) -> bool:
+    """Whether a database answer reached its row limit (identities fetched, as crt.sh counts them)."""
+    try:
+        rows = json.loads(body)
+    except ValueError:
+        return False
+    return sum(int(r.get("result_count") or 1) for r in rows) >= limit
+
+
+def merge_earlier(body: bytes, earlier: bytes, current_only: bool = False, now: float | None = None) -> bytes:
+    """A cut-off answer, plus what an earlier cut-off answer to the same search saw (domainfinder's rule).
+    A search past the row limit returns an arbitrary part, another one each time; a certificate once
+    logged stays a fact. Of the earlier rows, the latest one per name and common name is kept (with
+    ``exclude=expired``, only those still valid)."""
+    rows, old = json.loads(body), json.loads(earlier)
+
+    def key(r: dict) -> tuple[str, str]:
+        return str(r.get("name_value") or ""), str(r.get("common_name") or "")
+
+    seen = {key(r) for r in rows}
+    today = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() if now is None else now))
+    kept: dict[tuple[str, str], dict] = {}
+    for r in old:
+        k, until = key(r), str(r.get("not_after") or "")
+        if k in seen or (current_only and until < today):
+            continue
+        if k not in kept or until > str(kept[k].get("not_after") or ""):
+            kept[k] = r
+    return json.dumps([*rows, *kept.values()], separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def _timestamp(v: str | None) -> str | None:
@@ -203,11 +259,11 @@ class CrtshDatabase:
             writer.close()
             raise
 
-    async def _query(self, iface: OutIface, sql: str, params: list[str]):
+    async def _query(self, iface: OutIface, sql: str, params: list[str], timeout: float = QUERY_TIMEOUT):
         """Run on a reused connection if there is one; if that fails at connection level, once more on a new one."""
         conn, reused = await self._connection(iface)
         try:
-            return conn, await conn.query(sql, params, QUERY_TIMEOUT)
+            return conn, await conn.query(sql, params, timeout)
         except PgError as e:
             if not (reused and e.fatal):
                 e.conn = conn
@@ -215,21 +271,23 @@ class CrtshDatabase:
             await conn.close()
         conn, _ = await self._connection(iface, fresh=True)
         try:
-            return conn, await conn.query(sql, params, QUERY_TIMEOUT)
+            return conn, await conn.query(sql, params, timeout)
         except PgError as e:
             e.conn = conn
             raise
 
-    async def fetch(self, kind: str, sql: str, params: list[str]) -> UpstreamResponse | None:
+    async def fetch(self, kind: str, sql: str, params: list[str],
+                    timeout: float = QUERY_TIMEOUT) -> UpstreamResponse | None:
         """The answer from the database, or None: ask the web API instead."""
         tried: set[str] = set()
         for _ in range(2):
-            r = await self._fetch_once(kind, sql, params, tried)
+            r = await self._fetch_once(kind, sql, params, tried, timeout)
             if r is not _FULL:
                 return r
         return None
 
-    async def _fetch_once(self, kind: str, sql: str, params: list[str], tried: set[str]):
+    async def _fetch_once(self, kind: str, sql: str, params: list[str], tried: set[str],
+                          timeout: float = QUERY_TIMEOUT):
         if time.monotonic() < self.paused_until:
             self._fallback("database paused after repeated failures")
             return None
@@ -240,7 +298,7 @@ class CrtshDatabase:
             self._fallback("every interface resting for the database")
             return None
         try:
-            conn, result = await self._query(iface, sql, params)
+            conn, result = await self._query(iface, sql, params, timeout)
         except Exception as e:  # noqa: BLE001 - any failure: the web API answers instead
             conn = getattr(e, "conn", None)
             what = f"{type(e).__name__}: {e}".strip(": ")  # some errors (a timeout) have no message

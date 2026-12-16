@@ -289,3 +289,57 @@ def test_an_unexpected_error_is_answered_not_hung_up_on(tmp_path, upstream):
             assert (await c.get("https://crt.sh/?q=x&output=json")).status_code == 200  # nothing stuck
 
     run(t())
+
+
+# -- sourcecache's row-limit extension (domainfinder's database searches) --------------------
+
+def test_a_search_may_ask_for_its_own_row_limit():
+    _, sql, params = crtsh_db.translate("/", "O=Acme%20Corp&output=json&exclude=expired&limit=50000")
+    assert params == ["Acme Corp"] and "LIMIT 50000" in sql and "LIMIT 10000" not in sql
+    for bad in ("0", "abc", "100001", "-5"):
+        assert crtsh_db.translate("/", f"O=Acme&output=json&limit={bad}") is None
+    assert crtsh_db.translate("/", "d=42&limit=5") is None  # certificates have no rows to limit
+    assert crtsh_db.without_limit("O=Acme&output=json&limit=50000") == "O=Acme&output=json"
+
+
+def test_a_cut_off_answer_keeps_what_earlier_ones_saw():
+    rows = json.loads(API_JSON)
+    assert crtsh_db.truncated(API_JSON, 3) and not crtsh_db.truncated(API_JSON, 4)  # result_count 1 + 2
+    earlier = json.dumps([
+        {"name_value": "old.example.com", "common_name": "old.example.com", "not_after": "2027-01-01T00:00:00", "id": 9},
+        {"name_value": "gone.example.com", "common_name": "gone.example.com", "not_after": "2020-01-01T00:00:00", "id": 8},
+        rows[0],  # also in the new answer: not twice
+    ]).encode()
+    now = 1_800_000_000  # 2027-01-15: old.example.com has expired by then too
+    merged = json.loads(crtsh_db.merge_earlier(API_JSON, earlier, current_only=False, now=now))
+    assert [r["id"] for r in merged] == [27209383802, 1234, 9, 8]
+    merged = json.loads(crtsh_db.merge_earlier(API_JSON, earlier, current_only=True, now=1_790_000_000))
+    assert [r["id"] for r in merged] == [27209383802, 1234, 9]
+
+
+def test_a_search_with_its_own_limit_never_stores_the_web_apis_cut_off_answer(tmp_path, upstream):
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            url = "https://crt.sh/?O=Acme&output=json&exclude=expired&limit=50000"
+            r = await c.get(url)
+            assert r.content == API_JSON and r.headers["x-crtsh-route"] == "database"
+            assert "LIMIT 50000" in pg.queries[-1][0]
+            # the database fails, and the stored answer has expired: it stands in, with what the web API adds
+            await app.store._run(lambda: app.store._conn().execute(
+                "UPDATE cache_entry SET expires_at = expires_at - 4 * 86400, fetched_at = fetched_at - 4 * 86400"))
+            pg.mode = "error"
+            r = await c.get(url)
+            assert r.headers["x-crtsh-route"] == "database (earlier answer) + web"
+            got = json.loads(r.content)
+            assert [x.get("id") for x in got[:2]] == [27209383802, 1234] and len(got) == 3
+            assert upstream.count("limit") == 0  # the web API never sees sourcecache's extension
+            # no earlier answer: the web API's (cut off at 10,000), marked, and not stored
+            other = "https://crt.sh/?O=Other&output=json&limit=50000"
+            r = await c.get(other)
+            assert r.headers["x-crtsh-route"] == "web"
+            await c.get(other)
+            assert upstream.count("O=Other") == 2
+
+    run(t())
