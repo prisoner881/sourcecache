@@ -746,5 +746,7 @@ def _is_answer(resp: UpstreamResponse, url: str, not_found: tuple[int, ...] = ()
 def _resting_answer(host: str, retry_after: float) -> UpstreamResponse:
     secs = max(1, int(retry_after + 0.999))
     body = f"sourcecache: every outbound interface is rate-limited by {host}; retry in {secs}s\n".encode()
-    return UpstreamResponse(503, "Service Unavailable",
+    # 429, not 503: tools treat a rate limit as "wait and ask again later" (domainfinder backs a registrar
+    # off and retries it at the end), but a 503 as a failure, and give up on the answer
+    return UpstreamResponse(429, "Too Many Requests",
                             [("Retry-After", str(secs)), ("Content-Type", "text/plain")], body, "", host)

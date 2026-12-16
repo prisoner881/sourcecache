@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.4 — 2026-12-15
+
+- **While every interface rests for a host, the answer is 429 with Retry-After, not 503.** Tools treat a rate limit as "wait and ask again later" and a 503 as a failure. Found by running domainfinder through sourcecache: GoDaddy's RDAP server limits a whole network; with the 503 domainfinder gave up on two registrants (and their review rating) that it gets directly, where GoDaddy's own 429 makes it retry the registrar at the end.
+
 ## 0.10.3 — 2026-12-15
 
 - **A host that is down fails fast.** After four interfaces without a connection (or 30 seconds of trying), a request gets its 502 at once, and for the next minute each request tries one interface only. When a registry's RDAP server went down overnight, each request tried ten interfaces at up to 15 seconds each, two and a half minutes, long after the tool had given up.

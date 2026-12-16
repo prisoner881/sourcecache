@@ -101,7 +101,7 @@ If a zone's servers do not answer, refuse or fail, the question goes to the ordi
 
 Every interface in `outbound.interfaces` carries traffic. For each upstream host, a request goes to the interface with the fewest requests in flight to that host, then to the one that has waited longest. That rotates evenly while each interface keeps to the source's limits on its own (`limits.concurrency` and `limits.interval` apply per host and per interface). With three interfaces, crt.sh at `interval: 1s` sees three requests a second, one from each address. `weight: 2` gives an interface twice the share.
 
-When a source answers 429 (or a WHOIS rate-limit text), that interface rests for that host for `Retry-After` (or `outbound.default_cooldown`), and the request is retried at once on another interface. If every interface is resting, the tool gets the 429, or a 503 with `Retry-After`. Connection failures fail over too. Timeouts (for sources with a `stall` time: the third) and 5xx errors go back to the tool unchanged, because they mean the source itself is struggling.
+When a source answers 429 (or a WHOIS rate-limit text), that interface rests for that host for `Retry-After` (or `outbound.default_cooldown`), and the request is retried at once on another interface. If every interface is resting, the tool gets the 429, or sourcecache's own 429 with `Retry-After`. Connection failures fail over too. Timeouts (for sources with a `stall` time: the third) and 5xx errors go back to the tool unchanged, because they mean the source itself is struggling.
 
 **Routing.** Binding a source address only selects the address. Linux still routes by the main table unless each interface has its own policy route:
 

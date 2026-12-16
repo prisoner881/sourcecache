@@ -128,7 +128,7 @@ def test_every_interface_rate_limited_returns_429(tmp_path, upstream):
             r = await c.get("https://crt.sh/?q=all&output=json&ratelimit_from=127.0.0.1")
             assert r.status_code == 429
             r = await c.get("https://crt.sh/?q=all2&output=json")
-            assert r.status_code == 503 and int(r.headers["retry-after"]) > 0  # resting, not asked again
+            assert r.status_code == 429 and int(r.headers["retry-after"]) > 0  # resting, not asked again
             assert upstream.count("all2") == 0
 
     run(t())
@@ -306,7 +306,7 @@ def test_403_moves_to_another_interface_where_configured(tmp_path, upstream):
             r = await c.get("https://crt.sh/?q=b2&output=json&forbid_from=127.0.0.1,127.0.0.2,127.0.0.3")
             assert r.status_code == 403 and r.headers["x-source-cache"].startswith("MISS")
             r = await c.get("https://crt.sh/?q=b3&output=json")
-            assert r.status_code == 503 and b"rate-limited" in r.content
+            assert r.status_code == 429 and b"rate-limited" in r.content
             rot = (await app.service.stats())["rotation"]["crt.sh"]
             assert rot["refused_everywhere"] == 1 and rot["all_resting"] == 1
 

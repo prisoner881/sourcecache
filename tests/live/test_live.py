@@ -55,8 +55,8 @@ def state(r):
 
 
 def rate_limited(r) -> bool:
-    """The upstream's own 429, or sourcecache's 503 while every interface rests for that host."""
-    return r.status_code == 429 or (r.status_code == 503 and b"rate-limited" in r.content)
+    """The upstream's own 429, or sourcecache's 429 while every interface rests for that host."""
+    return r.status_code == 429
 
 
 def skip_if_rate_limited(live, url, source, r):

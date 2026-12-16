@@ -121,7 +121,7 @@ def test_tries_are_capped_and_a_refusing_host_rests_everywhere(tmp_path, upstrea
             assert all(1790 < v <= 1800 for v in rests.values())
             assert st["rotation"]["crt.sh"]["refused_everywhere"] == 1
             r = await c.get("https://crt.sh/?q=next&output=json")
-            assert r.status_code == 503 and upstream.count("q=next") == 0  # not asked while it rests
+            assert r.status_code == 429 and upstream.count("q=next") == 0  # not asked while it rests
             events, avail = await _rows(app)
             hb = [e for e in events if e["kind"] == "host_backoff"]
             assert len(hb) == 1 and hb[0]["interface"] == "*" and hb[0]["status"] == 1
