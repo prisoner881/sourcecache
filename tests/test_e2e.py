@@ -23,11 +23,11 @@ FAST = {"concurrency": 4, "interval": 0}
 async def running(tmp_path, upstream, whois=None, extra=None):
     if not (tmp_path / "ca.pem").exists():  # a second start in the same directory reuses it
         certs.create_ca(tmp_path / "ca.pem", tmp_path / "ca.key")
-    ports = {"proxy": free_port(), "admin": free_port(), "tls": free_port(), "whois": free_port()}
+    ports = {"proxy": free_port(), "admin": free_port(), "tls": free_port(), "whois": free_port(), "web": free_port()}
     base = f"http://127.0.0.1:{upstream.port}"
     raw = {
         "listen": {"proxy": f"127.0.0.1:{ports['proxy']}", "admin": f"127.0.0.1:{ports['admin']}",
-                   "tls": f"127.0.0.1:{ports['tls']}"},
+                   "tls": f"127.0.0.1:{ports['tls']}", "web": f"127.0.0.1:{ports['web']}"},
         "ca": {"cert": "ca.pem", "key": "ca.key"},
         "database": {"path": "cache.sqlite"},
         "outbound": {"interfaces": [{"name": f"lo{i}", "address": a} for i, a in enumerate(LOOPS)],
@@ -35,7 +35,8 @@ async def running(tmp_path, upstream, whois=None, extra=None):
         # crt.sh's database route has its own tests (test_crtsh_db.py); here crt.sh is its web API
         "sources": [{"name": n, "limits": FAST, **({"crtsh_database": False} if n == "crtsh" else {})}
                     for n in ("crtsh", "rdap_domain", "doh", "sitedossier")],
-        "upstream_override": {h: base for h in ("crt.sh", "rdap.org", "dns.google", "www.sitedossier.com")},
+        "upstream_override": {h: base for h in ("crt.sh", "rdap.org", "dns.google", "www.sitedossier.com",
+                                                "site.test", "www.site.test")},
     }
     if whois is not None:
         raw["whois"] = {"listeners": [{"listen": f"127.0.0.1:{ports['whois']}", "server": "whois.test"}],
@@ -136,7 +137,7 @@ def test_every_interface_rate_limited_returns_429(tmp_path, upstream):
 
 def test_answers_expire_and_are_pruned(tmp_path, upstream):
     async def t():
-        extra = {"cache": {"min_ttl": "0s", "stale_for": "0s"}, "dns": {"stale_for": "0s"}}
+        extra = {"cache": {"min_ttl": "0s", "stale_for": "0s"}, "dns": {"stale_for": "0s"}, "web": {"stale_for": "0s"}}
         async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
             url = "https://crt.sh/?q=short&output=json&maxage=1"
             await c.get(url)

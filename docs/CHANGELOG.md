@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.12.0 — 2026-12-16
+
+- **The web port: company web pages, fetched and cached.** The owner decided on 16 Dec 2026 that the web pages domainfinder, structurefinder, mailchecker and dnschecker read may be fetched and cached by sourcecache (hypermass's active traffic keeps its own active-proxy-egress). `listen.web` opens a second proxy port for them; the proxy port stays sources-only. Pages are spread over the outbound interfaces, redirects are passed on hop by hop, the tool's User-Agent is kept, and a page lives 30 days (`web.ttl`). Bot checks, 429s and 5xx answers are never stored; a copy at most 7 days old (`web.stale_for`) stands in for them and for a dead site, and a bot check is never retried from another address. A site that refuses connections fails after 2 interfaces with a 502 marked `X-Source-Cache: ERROR`. Sites are left out of what is learned. This takes over domainfinder's page cache, its largest part (56,000 pages).
+
 ## 0.11.0 — 2026-12-16
 
 - **An expired answer stands in when a lookup fails.** Expired answers are now kept for `cache.stale_for` (30 days, like domainfinder's own cache; a source may set `stale_for`) instead of being pruned at once. When the source fails, refuses, rests or answers 5xx or 429, the last answer is given, marked `X-Source-Cache: STALE`, with `Age` and `Warning: 110`; while the source answers, it never is. The same holds for WHOIS (a failed, empty or rate-limited server: the earlier real answer beats the refusal text or an empty reply) and for ordinary DNS names (RFC 8767 serve-stale: when the resolver fails or says SERVFAIL, an answer that expired at most `dns.stale_for`, 1 day, ago, with a 30 s TTL). This is the first step to making domainfinder's own cache unnecessary: domainfinder falls back to older answers this way, and the import now brings them over too (an answer that expired within `stale_for` is imported instead of skipped). `/stats` counts them per source (`stale`).

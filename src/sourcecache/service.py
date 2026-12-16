@@ -78,6 +78,7 @@ class ClientRequest:
     query: str
     headers: list[tuple[str, str]]
     body: bytes = b""
+    lane: str = "source"  # "web": from the web port (any site's pages)
 
     @property
     def url(self) -> str:
@@ -230,7 +231,7 @@ class CacheService:
             return None
         norm = keys.normalize(req.scheme, req.host, req.port, req.path, req.query)
         if req.method == "GET":
-            return keys.http_key(norm)
+            return keys.web_key(norm) if source.validate == "web" else keys.http_key(norm)
         if req.method == "POST" and source.cache_post:
             ctype = req.header("content-type")
             if ctype.split(";")[0].strip().lower() == "application/dns-message":
@@ -247,7 +248,7 @@ class CacheService:
 
     async def _handle(self, req: ClientRequest) -> Answer:
         req.host = req.host.lower().rstrip(".")
-        source = self.config.source_for(req.host, req.path)
+        source = self.config.web if req.lane == "web" else self.config.source_for(req.host, req.path)
         limits = self.config.limits_for(source, req.host)
         name = source.name if source else "(uncached)"
         mm = self.m(name)
@@ -260,9 +261,9 @@ class CacheService:
             try:
                 r = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                             req.body, limits, self._rate_limit_check(source, req),
-                                                      source=source.name if source else None,
-                                                      not_found=source.negative_status if source else (),
-                                                      stall=source.stall if source else None)
+                                            source=source.name if source else None,
+                                            not_found=source.negative_status if source else (),
+                                            stall=source.stall if source else None, **self._web_options(source))
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -290,9 +291,22 @@ class CacheService:
             stale = await self._stale(source, key, req, f"HTTP {fetched.status}")
             if stale is not None:
                 return stale
+        elif source.validate == "web" and validate.bot_check(
+                fetched.status, {k.lower(): v for k, v in fetched.headers}, fetched.body):
+            # never past the check (nor from another address): a real copy from the last days stands in
+            stale = await self._stale(source, key, req, "a bot check's page")
+            if stale is not None:
+                return stale
         state = "SHARED" if shared else "MISS"
         hdrs = fetched.headers + [(HEADER, f"{state}; source={source.name}")]
         return Answer(fetched.status, fetched.reason, hdrs, self._fix_doh_id(req, fetched.headers, fetched.body), state)
+
+    def _web_options(self, source: Source | None) -> dict:
+        """The web port's pages: their own size limit, shorter timeouts, few tries for a dead site."""
+        if source is None or source.validate != "web":
+            return {}
+        return {"max_body": source.max_body, "connect_tries": self.config.web_connect_tries,
+                "timeout": (self.config.web_connect_timeout, self.config.web_timeout)}
 
     async def _stale(self, source: Source, key: bytes, req: ClientRequest, why: str) -> Answer | None:
         """The last answer for key, if it expired recently enough to stand in for a failed lookup."""
@@ -335,7 +349,8 @@ class CacheService:
                                                       req.body, limits, self._rate_limit_check(source, req),
                                                       source=source.name if source else None,
                                                       not_found=source.negative_status if source else (),
-                                                      stall=source.stall if source else None)
+                                                      stall=source.stall if source else None,
+                                                      **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
 

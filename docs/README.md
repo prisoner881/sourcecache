@@ -169,6 +169,16 @@ Few sources state their limits, so sourcecache counts how every upstream request
 
 These are estimates and do not steer requests. A daily quota's start is `rate_limit_reset_utc` where set, else a day before the refusal.
 
+## The web port: company web pages
+
+`listen.web` (e.g. `127.0.0.1:3129`) opens a second proxy port that fetches and caches **any** site's pages, for the tools that read the web pages of the domains they check: domainfinder (home pages and their redirects), structurefinder (company websites), mailchecker (MTA-STS policies, BIMI logos and certificates) and dnschecker (subdomain-takeover checks). The proxy port stays sources-only. hypermass's active traffic never comes here: it has its own active-proxy-egress.
+
+- Requests go out over the same outbound interfaces, tracked per site and public IP like the sources' (sites are left out of what is learned).
+- Redirects are not followed: the tool sees each hop, and a redirect to a site's home page is kept as the site's answer.
+- The tool's own User-Agent goes through unchanged; sourcecache adds none.
+- A page lives `web.ttl` (30 days, as domainfinder keeps them). 429s, 5xx answers and bot checks (Cloudflare, Vercel, Imperva, DataDome, PerimeterX, SiteGround...) are not stored; a copy at most `web.stale_for` (7 days) old stands in for them and for a site that does not answer, marked `STALE`. A bot check is never retried from another address.
+- A site that refuses connections is tried from `web.connect_tries` (2) interfaces with a `web.connect_timeout` of 6 s; then the tool gets a 502 marked `X-Source-Cache: ERROR`, so it can tell sourcecache's error from the site's own 502. Pages over `web.max_body` (8 MiB) get a 502 too.
+
 ## crt.sh: database first, web API as fallback
 
 crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts on organisation searches). sourcecache answers the searches it can reproduce exactly from crt.sh's public PostgreSQL database instead, with the SQL crt.sh itself runs and the web API's exact JSON: `?q=<domain>&output=json` and `?O=<organisation>&output=json` (optionally with `exclude=expired`, `deduplicate=Y`), and certificate downloads `?d=<id>`. Everything else, and any request the database cannot answer, goes to the web API. Answers are cached under the same keys either way. Database connections leave through the outbound interfaces. `crtsh_database: false` on the `crtsh` source turns this off.

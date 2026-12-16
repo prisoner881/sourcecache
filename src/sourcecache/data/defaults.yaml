@@ -18,6 +18,8 @@ listen:
   proxy: 127.0.0.1:3128     # HTTP proxy for HTTPS_PROXY / HTTP_PROXY
   admin: 127.0.0.1:8099     # stats, purge, CA certificate
   # tls: 127.0.0.1:443      # direct TLS for hostname overrides (/etc/hosts, hostAliases); host from SNI
+  # web: 127.0.0.1:3129     # the web port: any site's pages (domainfinder, structurefinder, mailchecker,
+                            # dnschecker); never hypermass's active traffic, which has its own egress
 
 ca:
   cert: ca/sourcecache-ca.pem
@@ -85,6 +87,15 @@ whois:
     - '(?im)^\s*no (data|entries|object|information) found'
     - '(?im)^\s*domain not found'
     - '(?im)^\s*status:\s*(free|available)'
+
+web:                        # pages fetched on the web port (when listen.web is set)
+  ttl: 30d                  # as domainfinder keeps them, whatever the site's Cache-Control says
+  stale_for: 7d             # a copy at most this old stands in for a bot check, a 429/5xx or a dead site
+  max_body: 8MiB            # larger pages get a 502
+  connect_timeout: 6s
+  timeout: 20s
+  connect_tries: 2          # interfaces tried for a site that refuses connections before it counts as down
+  limits: {concurrency: 4, interval: 0s}   # per site and interface
 
 sources:
   # ---------------------------------------------------------------- certificates

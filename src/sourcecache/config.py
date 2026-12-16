@@ -108,6 +108,7 @@ class Source:
     user_agent: str | None = None  # sent upstream in place of a missing or generic client User-Agent
     crtsh_database: bool = False  # crt.sh only: answer searches from its PostgreSQL database, web API as fallback
     stale_for: float | None = None  # an expired answer stands in for a failed lookup this long; None = cache.stale_for
+    max_body: int | None = None  # larger answers are refused (502); None = cache.max_body
 
     def limits_for(self, host: str) -> Limits:
         return self.host_limits.get(host, self.limits)
@@ -157,6 +158,7 @@ class DnsZone:
 @dataclass
 class Config:
     proxy_listen: tuple[str, int] | None = ("127.0.0.1", 3128)
+    web_listen: tuple[str, int] | None = None  # the web port: any site's pages, for the tools that fetch them
     tls_listen: tuple[str, int] | None = None
     admin_listen: tuple[str, int] | None = ("127.0.0.1", 8099)
     admin_token: str | None = None
@@ -187,6 +189,10 @@ class Config:
 
     user_agent: str | None = None  # every source's user_agent unless it sets its own
     sources: list[Source] = field(default_factory=list)
+    web: Source = field(default_factory=lambda: web_source({}, Limits(concurrency=4, interval=0.0)))
+    web_connect_timeout: float = 6.0  # a site that does not take the connection in this long is down
+    web_timeout: float = 20.0  # for its answer
+    web_connect_tries: int = 2  # interfaces tried for a site that refuses connections before it counts as down
 
     dns_listeners: list[tuple[str, int]] = field(default_factory=list)
     dns_forward: tuple[str, int] | None = None  # None: the system's resolver (/etc/resolv.conf)
@@ -258,7 +264,7 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
     name = str(raw["name"])
     hosts = [str(h).lower() for h in raw["hosts"]]
     validate = str(raw.get("validate", "any"))
-    if validate not in ("any", "json", "json_array", "rdap", "doh", "crtsh"):
+    if validate not in ("any", "json", "json_array", "rdap", "doh", "crtsh"):  # ("web": the web port only)
         raise ConfigError(f"source {name}: unknown validate {validate!r}")
     ttl = min(duration(raw.get("ttl", "1d"), f"source {name}: ttl"), max_ttl)
     neg = min(duration(raw.get("negative_ttl", "1h"), f"source {name}: negative_ttl"), ttl)
@@ -352,6 +358,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     listen = merged.get("listen", {}) or {}
     c.proxy_listen = host_port(listen["proxy"]) if listen.get("proxy") else None
     c.tls_listen = host_port(listen["tls"]) if listen.get("tls") else None
+    c.web_listen = host_port(listen["web"]) if listen.get("web") else None
     c.admin_listen = host_port(listen["admin"]) if listen.get("admin") else None
     c.admin_token = (merged.get("admin", {}) or {}).get("token") or None
 
@@ -409,6 +416,11 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
                           "other requests (such as to target websites); remove the setting")
 
     c.sources = [_parse_source(s, c.default_limits, c.max_ttl) for s in source_raws]
+    wr = merged.get("web", {}) or {}
+    c.web = web_source(wr, Limits.parse(wr.get("limits"), Limits(concurrency=4, interval=0.0)), c.max_ttl)
+    c.web_connect_timeout = duration(wr.get("connect_timeout", "6s"), "web.connect_timeout")
+    c.web_timeout = duration(wr.get("timeout", "20s"), "web.timeout")
+    c.web_connect_tries = max(1, int(wr.get("connect_tries", 2)))
     ua = merged.get("user_agent")
     c.user_agent = str(ua).strip() or None if ua else None
     if c.user_agent:
@@ -469,4 +481,22 @@ def load(path: str | Path | None) -> Config:
 
 def keep_expired(c: "Config") -> float:
     """How long the cache keeps expired answers: the longest any of them may stand in for a failed lookup."""
-    return max([c.stale_for, c.dns_stale_for] + [s.stale_for for s in c.sources if s.stale_for is not None])
+    sources = c.sources + ([c.web] if c.web_listen else [])
+    return max([c.stale_for, c.dns_stale_for] + [s.stale_for for s in sources if s.stale_for is not None])
+
+
+WEB = "web"  # the source name of the web port's pages
+
+
+def web_source(raw: dict, limits: Limits, max_ttl: float = MAX_TTL_CEILING) -> Source:
+    """The web port's pages as one source: any site, any path. A page lives ``ttl`` (30 days, as
+    domainfinder keeps them, whatever the site's Cache-Control says); 429s and 5xx answers are not
+    stored, nor bot checks; a copy at most ``stale_for`` (7 days) old stands in for those and for a
+    site that does not answer."""
+    ttl = min(duration(raw.get("ttl", "30d"), "web.ttl"), max_ttl)
+    return Source(
+        name=WEB, hosts=["*"], ttl=ttl, negative_ttl=ttl, validate="web",
+        cache_status=tuple(s for s in range(100, 500) if s != 429), negative_status=(),
+        limits=limits, min_ttl=ttl,
+        stale_for=min(duration(raw.get("stale_for", "7d"), "web.stale_for"), MAX_STALE),
+        max_body=size(raw.get("max_body", "8MiB"), "web.max_body"))

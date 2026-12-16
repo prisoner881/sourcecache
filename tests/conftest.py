@@ -45,6 +45,7 @@ class Upstream:
     def __init__(self):
         self.log: list[tuple[str, str, str, str]] = []
         self.lock = threading.Lock()
+        self.bot_paths: set[str] = set()  # paths answered with Cloudflare's "Just a moment..." page
 
     def count(self, path_part: str = "") -> int:
         with self.lock:
@@ -88,6 +89,12 @@ def make_handler(up: Upstream):
                     first = up.__dict__.setdefault("bursts", {}).setdefault(q["q"], time.monotonic())
                 if time.monotonic() - first < float(q["burst"]):
                     return self._send(429, b"slow down", "text/plain", [("Retry-After", "0")])
+            if parts.path in up.bot_paths:
+                return self._send(403, b"<html><head><title>Just a moment...</title></head></html>", "text/html")
+            if "big" in q:
+                return self._send(200, b"x" * int(q["big"]), "text/html")
+            if parts.path.startswith("/page"):  # a site's page
+                return self._send(200, f"<html>page {parts.path} #{len(up.log)}</html>".encode(), "text/html")
             if "botcheck" in q:  # Vercel's "verifying your browser" page
                 return self._send(429, b"<html>Security Checkpoint</html>", "text/html", [("x-vercel-mitigated", "challenge")])
             if client in q.get("forbid_from", "").split(","):  # a per-IP block

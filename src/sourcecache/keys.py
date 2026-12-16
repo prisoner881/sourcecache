@@ -49,6 +49,11 @@ def http_key(normalized: str) -> bytes:
     return _digest(b"GET", normalized.encode())
 
 
+def web_key(normalized: str) -> bytes:
+    """A page fetched on the web port: kept apart from a source's answer for the same URL."""
+    return _digest(b"WEB", normalized.encode())
+
+
 def post_key(normalized: str, content_type: str, body: bytes) -> bytes:
     return _digest(b"POST", normalized.encode(), content_type.lower().split(";")[0].strip().encode(), body)
 

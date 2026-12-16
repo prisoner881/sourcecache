@@ -33,7 +33,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from . import learn, retry as retry_time
-from .config import Config, Interface, Limits
+from .config import WEB as WEB_SOURCE, Config, Interface, Limits
 
 log = logging.getLogger(__name__)
 
@@ -181,6 +181,7 @@ class OutboundPool:
         self._host_last: dict[str, float] = {}  # monotonic: when each host was last asked, from any interface
         self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
+        self.web_hosts: set[str] = set()  # sites asked on the web port: not learned about (note)
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
 
     # -- start-up ----------------------------------------------------------------------
@@ -382,19 +383,25 @@ class OutboundPool:
         return urlunsplit((b.scheme, b.netloc, parts.path, parts.query, ""))
 
     async def _send(self, iface: OutIface, method: str, url: str, headers: list[tuple[str, str]],
-                    body: bytes | None, host: str, stall: float | None = None) -> UpstreamResponse:
+                    body: bytes | None, host: str, stall: float | None = None, max_body: int | None = None,
+                    timeout: tuple[float, float] | None = None) -> UpstreamResponse:
         fwd = [(k, v) for k, v in headers if k.lower() not in DROP_REQUEST]
-        req = iface.client.build_request(method, self._target(url), headers=fwd, content=body or None,
-                                         **({"timeout": httpx.Timeout(stall, connect=self.config.connect_timeout)}
-                                            if stall else {}))
+        if stall:
+            t = {"timeout": httpx.Timeout(stall, connect=self.config.connect_timeout)}
+        elif timeout:
+            t = {"timeout": httpx.Timeout(timeout[1], connect=timeout[0])}
+        else:
+            t = {}
+        limit = max_body or self.config.max_body
+        req = iface.client.build_request(method, self._target(url), headers=fwd, content=body or None, **t)
         resp = await iface.client.send(req, stream=True)
         try:
             chunks: list[bytes] = []
             total = 0
             async for chunk in resp.aiter_bytes():
                 total += len(chunk)
-                if total > self.config.max_body:
-                    raise UpstreamError(f"answer from {host} is larger than cache.max_body", 502)
+                if total > limit:
+                    raise UpstreamError(f"answer from {host} is larger than {limit} bytes", 502)
                 chunks.append(chunk)
         finally:
             await resp.aclose()
@@ -404,15 +411,22 @@ class OutboundPool:
 
     async def request(self, method: str, url: str, headers: list[tuple[str, str]], body: bytes | None,
                       limits: Limits, rate_limited=None, source: str | None = None,
-                      not_found: tuple[int, ...] = (), stall: float | None = None) -> UpstreamResponse:
+                      not_found: tuple[int, ...] = (), stall: float | None = None, max_body: int | None = None,
+                      connect_tries: int | None = None,
+                      timeout: tuple[float, float] | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
         ``not_found``: the statuses that are the source's way to say "no such thing" (an answer).
         ``stall``: after this long without an answer the request is sent again from another interface, twice
         at most; the last one may take the full read timeout. Everyone waiting for the same question would
-        otherwise hang on one stuck connection."""
+        otherwise hang on one stuck connection.
+        ``max_body``, ``connect_tries``, ``timeout`` (connect, answer): the web port's own limits; the
+        defaults are cache.max_body, four interfaces before a host counts as down, and the outbound timeouts."""
         host = (urlsplit(url).hostname or "").lower()
+        down_after = connect_tries or UNREACHABLE_TRIES
+        if source == WEB_SOURCE and len(self.web_hosts) < 500_000:
+            self.web_hosts.add(host)
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
@@ -446,7 +460,8 @@ class OutboundPool:
             tried.add(iface.name)
             address = iface.address
             try:
-                resp = await self._send(iface, method, url, headers, body, host, stall if stalls < 2 else None)
+                resp = await self._send(iface, method, url, headers, body, host, stall if stalls < 2 else None,
+                                        max_body=max_body, timeout=timeout)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 self.refresh_addresses()
                 if iface.address != address:  # our address changed under the request: not the host's doing
@@ -459,7 +474,7 @@ class OutboundPool:
                 rot["refusals"] += 1
                 unreachable += 1
                 down = time.monotonic() < self.unreachable_until.get(host, 0.0)
-                if (unreachable >= (1 if down else UNREACHABLE_TRIES)
+                if (unreachable >= (1 if down else down_after)
                         or time.monotonic() - began > UNREACHABLE_BUDGET) and last_429 is None:
                     self.unreachable_until[host] = time.monotonic() + UNREACHABLE_PAUSE
                     log.info("%s via %s: %s; no connection from %d interface(s): the host seems down",
@@ -580,7 +595,11 @@ class OutboundPool:
         return iface.observed_public_ip or iface.public_ip
 
     def note(self, host: str, iface: OutIface, what: str) -> None:
-        """Count how a request ended (learn.py works out limits and outages from these)."""
+        """Count how a request ended (learn.py works out limits and outages from these). Sites asked on the
+        web port are left out: tens of thousands of company sites, each asked a few times, would bury the
+        sources in what was learned (their refusals are still recorded)."""
+        if host in self.web_hosts:
+            return
         now = int(time.time())
         ip = self.public_ip(iface) or f"interface:{iface.name}"
         self._outcomes[(host, ip, now - now % learn.SLOT, what)] += 1

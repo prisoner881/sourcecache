@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import ipaddress
 import logging
 import re
 import ssl
@@ -28,6 +30,7 @@ from .service import CacheService, ClientRequest
 log = logging.getLogger(__name__)
 
 HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})+$", re.IGNORECASE)
+SOURCE_LANE, WEB_LANE = "source", "web"  # the proxy port (sources only) and the web port (any site)
 REFUSED = "(refused)"  # in the statistics: requests that were not for a source
 
 
@@ -61,6 +64,11 @@ class ProxyServer:
             host, port = self.config.proxy_listen
             self.servers.append(await asyncio.start_server(self._proxy_client, host, port, limit=httpio.MAX_HEAD))
             log.info("proxy listening on %s:%d", host, port)
+        if self.config.web_listen:
+            host, port = self.config.web_listen
+            self.servers.append(await asyncio.start_server(functools.partial(self._proxy_client, lane=WEB_LANE),
+                                                           host, port, limit=httpio.MAX_HEAD))
+            log.info("web port listening on %s:%d (any site's pages)", host, port)
         if self.config.tls_listen:
             host, port = self.config.tls_listen
             ctx = self.ca.sni_context()
@@ -81,15 +89,16 @@ class ProxyServer:
             log.warning("refused %s: not a source. Send only source requests through sourcecache", host)
 
     # -- proxy listener ----------------------------------------------------------------
-    async def _proxy_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _proxy_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                            lane: str = SOURCE_LANE) -> None:
         try:
             head = await httpio.read_head(reader)
             if head is None:
                 return
             if head.method == "CONNECT":
-                await self._connect(head, reader, writer)
+                await self._connect(head, reader, writer, lane)
             elif head.target.lower().startswith("http://"):
-                await self._plain_http(head, reader, writer)
+                await self._plain_http(head, reader, writer, lane)
             else:
                 await httpio.simple(writer, 400, "sourcecache is a proxy: send absolute URLs or CONNECT\n")
         except httpio.BadRequest as e:
@@ -101,9 +110,18 @@ class ProxyServer:
         finally:
             await _close(writer)
 
-    async def _connect(self, head: httpio.RequestHead, reader, writer) -> None:
+    async def _connect(self, head: httpio.RequestHead, reader, writer, lane: str = SOURCE_LANE) -> None:
         host, port = _host_port(head.target, 443)
         host = host.lower().rstrip(".")
+        if lane == WEB_LANE:  # any site's pages over HTTPS; WHOIS and sources have their own port
+            if port == 43 or not (HOSTNAME.match(host) or _is_ip(host)):
+                await httpio.simple(writer, 400, f"sourcecache: {host}:{port} is not a web site\n")
+                return
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await writer.drain()
+            await writer.start_tls(self.ca.context_for(host))
+            await self._serve(reader, writer, "https", host, port, fixed_host=True, lane=lane)
+            return
         if port == 43 and self.whois is not None:
             if not HOSTNAME.match(host):  # domainfinder once asked for "status:"
                 await httpio.simple(writer, 400, f"sourcecache: {host!r} is not a WHOIS server\n")
@@ -124,7 +142,7 @@ class ProxyServer:
         self._refuse(host)
         await httpio.simple(writer, 403, f"sourcecache: {host} is not a source\n")
 
-    async def _plain_http(self, head: httpio.RequestHead, reader, writer) -> None:
+    async def _plain_http(self, head: httpio.RequestHead, reader, writer, lane: str = SOURCE_LANE) -> None:
         """Absolute-form requests (HTTP_PROXY): one request per loop turn, keep-alive.
 
         A request that is not for a source gets no answer, only a closed connection: a 403 from
@@ -134,9 +152,9 @@ class ProxyServer:
             parts = urlsplit(head.target)
             host = (parts.hostname or "").lower()
             body = await httpio.read_body(reader, writer, head)
-            if self.config.is_source_request(host, parts.path or "/"):
+            if lane == WEB_LANE or self.config.is_source_request(host, parts.path or "/"):
                 req = ClientRequest(head.method, "http", host, parts.port, parts.path or "/", parts.query,
-                                    head.headers, body)
+                                    head.headers, body, lane=lane)
                 ans = await self.service.handle(req)
                 await httpio.write_response(writer, ans.status, ans.headers, ans.body, reason=ans.reason,
                                             keep_alive=head.keep_alive, head_only=head.method == "HEAD")
@@ -151,7 +169,8 @@ class ProxyServer:
                 return
 
     # -- decrypted requests (after CONNECT, or on the TLS listener) ---------------------
-    async def _serve(self, reader, writer, scheme: str, host: str | None, port: int, fixed_host: bool) -> None:
+    async def _serve(self, reader, writer, scheme: str, host: str | None, port: int, fixed_host: bool,
+                     lane: str = SOURCE_LANE) -> None:
         while True:
             head = await httpio.read_head(reader)
             if head is None:
@@ -173,10 +192,10 @@ class ProxyServer:
                 target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             path, query = _split_target(target)
             body = await httpio.read_body(reader, writer, head)
-            if not self.config.is_source_request(req_host, path):
+            if lane != WEB_LANE and not self.config.is_source_request(req_host, path):
                 self._refuse(req_host)
                 return
-            req = ClientRequest(head.method, scheme, req_host, port, path, query, head.headers, body)
+            req = ClientRequest(head.method, scheme, req_host, port, path, query, head.headers, body, lane=lane)
             ans = await self.service.handle(req)
             await httpio.write_response(writer, ans.status, ans.headers, ans.body, reason=ans.reason,
                                         keep_alive=head.keep_alive, head_only=head.method == "HEAD")
@@ -194,6 +213,14 @@ class ProxyServer:
             log.exception("TLS connection failed")
         finally:
             await _close(writer)
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
 
 
 async def _try(coro) -> None:
