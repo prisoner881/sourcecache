@@ -50,8 +50,8 @@ FRAGILE = [
     ("https://grep.app/api/search?q=example.com&page=1", "grepapp"),
     ("https://dnshistory.org/subdomains/1/example.com", "dnshistory"),
     ("http://www.sitedossier.com/parentdomain/iana.org", "sitedossier"),
-    # HackerTarget: not asked by the scheduled tests while its per-client free quota is decided on
-    # (spreading it over many addresses would get around that quota)
+    # one call of HackerTarget's small free daily quota per run; quota replies are not cached
+    ("https://api.hackertarget.com/hostsearch/?q=example.com", "hackertarget"),
 ]
 
 
