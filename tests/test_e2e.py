@@ -468,6 +468,11 @@ def test_whois_through_the_proxy_port(tmp_path, upstream, whois_upstream):
             assert await ask(ports["proxy"], "whois.down.test", "example.com") == b""
             await app.pool.flush_refusals()
             assert sum(e["host"] == "whois.down.test" for e in await app.store.refusals(0)) == 3  # not all five
+            for _ in range(2):  # a name that does not exist: no interface is tried a second time, nor counted
+                assert await ask(ports["proxy"], "whois.no-such-host.invalid", "example.com") == b""
+            await app.pool.flush_refusals()
+            assert not [e for e in await app.store.refusals(0) if e["host"] == "whois.no-such-host.invalid"]
+            assert app.service.m("whois").upstream == 1 + 3 + 1  # the second question about it went nowhere
 
     run(t())
 

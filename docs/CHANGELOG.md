@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.10.6 — 2026-12-16
+
+- **A WHOIS server name that does not exist is asked once, not from three interfaces, and not again for ten minutes.** domainfinder followed a referral to `gcd.com.whois`, a name with no address; each of its 38 questions in an hour tried three interfaces (114 tries, each recorded as a refusal against that IP). A failed name lookup is the same from every interface, so it now ends the question at once with the empty answer, without counting against the interface; a temporary lookup failure still ends that one question only.
+
 ## 0.10.5 — 2026-12-16
 
 - **A resolver reply that dnspython cannot read is passed on as it is, without an error in the log.** The DNS listener's cache read the system resolver's reply for ordinary names and logged a traceback when it could not (seen 6 times overnight: a compression pointer where dnspython forbids one), then asked the resolver a second time. Now such a reply is counted as "unreadable reply", not stored, and the client's own question is relayed once more as before, quietly.

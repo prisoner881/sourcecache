@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import socket
 import time
 
 from . import httpio, keys, retry as retry_time
@@ -36,6 +37,8 @@ log = logging.getLogger(__name__)
 SOURCE = "whois"
 MAX_QUERY = 4096
 MAX_REPLY = 4 * 2**20
+NO_SUCH_HOST_FOR = 600.0  # a server name that does not exist is not asked again for ten minutes
+_NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
 UNREACHABLE_TRIES = 3  # a server that answers none of three interfaces is down; more would only take longer
 
 
@@ -68,6 +71,7 @@ class WhoisServer:
         self.pool = pool
         self.servers: list[asyncio.base_events.Server] = []
         self._rate = [re.compile(p) for p in config.whois_rate_limit_patterns]
+        self._no_such_host: dict[str, float] = {}  # server name -> until when it is not asked
         self._nomatch = [re.compile(p) for p in config.whois_no_match_patterns]
 
     async def start(self) -> None:
@@ -131,6 +135,8 @@ class WhoisServer:
         tried: set[str] = set()
         last_limited: bytes | None = None
         unreachable = 0
+        if self._no_such_host.get(server, 0.0) > time.time():
+            raise UpstreamError(f"{server}: no such host (looked up less than {NO_SUCH_HOST_FOR:.0f} s ago)")
         while True:
             if unreachable >= UNREACHABLE_TRIES or len(tried) >= self.config.max_tries:
                 if last_limited is not None:
@@ -148,6 +154,12 @@ class WhoisServer:
             mm.upstream += 1
             try:
                 reply = await self._ask(iface, server, raw)
+            except socket.gaierror as e:
+                if e.errno not in _NO_SUCH_NAME:
+                    raise UpstreamError(f"{server}: cannot look up the name: {e}") from e
+                # the name does not exist: the same from every interface, so ask none of the others
+                self._no_such_host[server] = time.time() + NO_SUCH_HOST_FOR
+                raise UpstreamError(f"{server}: no such host") from e
             except (OSError, TimeoutError, UpstreamError) as e:
                 iface.errors += 1
                 self.pool.refused(server, iface, 15.0, kind="connect_error", retry_from="default",
