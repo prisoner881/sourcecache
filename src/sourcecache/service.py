@@ -42,6 +42,30 @@ GENERIC_UA = re.compile(
     r"|libwww-perl|node-fetch|undici|axios|node)\b", re.IGNORECASE)
 
 
+def _rss_kb() -> int:
+    try:
+        with open("/proc/self/status") as f:
+            return int(f.read().split("VmRSS:")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def _trim_heap() -> None:
+    """Hand freed heap memory back to the system (glibc's malloc_trim). Answers and pages of up to
+    several MB, read and freed on several threads, leave the C heap fragmented: the process grew by about
+    50 MB an hour with Python's own objects staying near 20 MB."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+    except OSError:
+        return
+    before = _rss_kb()
+    libc.malloc_trim(0)
+    after = _rss_kb()
+    if before - after > 10_000:
+        log.info("returned %d MB of freed memory to the system (%d MB now)", (before - after) // 1024, after // 1024)
+
+
 def seconds_until_utc(hour: int, minute: int, now: float | None = None) -> float:
     """Seconds until the next HH:MM UTC (a daily quota's reset), at least a minute."""
     import datetime as _dt
@@ -175,6 +199,7 @@ class CacheService:
                 await self.store.add_outcomes(self.pool.take_outcomes())
                 await self.store.set_last_use(self.pool.take_used())
                 if time.monotonic() >= next_prune:
+                    _trim_heap()
                     n = self.pool.forget_idle_sites()
                     if n:
                         log.info("forgot %d idle sites", n)

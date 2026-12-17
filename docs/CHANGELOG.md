@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.8 — 2026-12-17
+
+- **Freed memory is handed back to the system every prune interval (glibc `malloc_trim`).** With domainfinder's re-run on the web port the process still grew by about 50 MB an hour while Python's own objects stayed near 20 MB (`/debug/memory`): answers and pages of up to several MB, read and freed on several threads, fragment the C heap. When more than 10 MB comes back, the log says how much.
+
 ## 0.15.7 — 2026-12-17
 
 - **A client's TLS connection that does not close properly is aborted after 5 seconds.** `/debug/memory` showed TLS buffers for 212 client connections in memory while 19 were open (27.8 MB, growing about 26 MB an hour with domainfinder's re-run on the web port): a client that drops the connection without closing TLS leaves the TLS layer waiting. `/debug/memory` now also counts the TLS connections in memory by state.
