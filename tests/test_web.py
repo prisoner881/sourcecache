@@ -90,3 +90,23 @@ def test_a_site_whose_name_does_not_exist_is_asked_once_and_counts_against_no_ad
             assert not [e for e in await app.store.refusals(0) if e["host"] == "no-such-site.invalid"]
 
     run(t())
+
+
+def test_many_sites_do_not_fill_memory(tmp_path, upstream):
+    """Choosing an interface for a site stores state for the one chosen only, and idle sites are forgotten."""
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, ports, ctx):
+            async with web_client(ports, ctx) as w:
+                for n in range(5):
+                    assert (await w.get(f"http://site.test/page{n}")).status_code == 200
+            pool = app.pool
+            assert len(pool._state) <= 5 and set(pool._by_host) >= {"site.test"}
+            assert pool.forget_idle_sites(idle=3600) == 0  # just used: kept
+            for st in pool._by_host["site.test"]:
+                st.last_start -= 7200
+            assert pool.forget_idle_sites(idle=3600) == 1
+            assert "site.test" not in pool._by_host and not [k for k in pool._state if k[0] == "site.test"]
+            async with web_client(ports, ctx) as w:  # and it is asked again as before
+                assert (await w.get("http://site.test/again")).status_code == 200
+
+    run(t())

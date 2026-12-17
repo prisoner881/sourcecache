@@ -175,6 +175,9 @@ class CacheService:
                 await self.store.add_outcomes(self.pool.take_outcomes())
                 await self.store.set_last_use(self.pool.take_used())
                 if time.monotonic() >= next_prune:
+                    n = self.pool.forget_idle_sites()
+                    if n:
+                        log.info("forgot %d idle sites", n)
                     await self.prune()
                     next_prune = time.monotonic() + self.config.prune_interval
             except asyncio.CancelledError:

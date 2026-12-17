@@ -99,6 +99,9 @@ class _HostIfaceState:
     rate_limited: int = 0
 
 
+_FRESH = _HostIfaceState()  # what an interface never used for a host looks like (never written to)
+
+
 @dataclass
 class OutIface:
     name: str
@@ -298,6 +301,34 @@ class OutboundPool:
                 await i.client.aclose()
 
     # -- scheduling --------------------------------------------------------------------
+    def forget_idle_sites(self, idle: float = 1800.0) -> int:
+        """Drop what is kept about web-port sites and directly asked nameservers unused for ``idle``
+        seconds and not resting: thousands of them a day would otherwise stay in memory for good.
+        Sources are kept (their counts are reported)."""
+        now = time.monotonic()
+        dropped = 0
+        for host in [h for h in self._by_host if h in self.web_hosts]:
+            states = self._by_host[host]
+            if any(st.inflight or st.rest_until > now or st.last_start > now - idle for st in states):
+                continue
+            cond = self._cond.get(host)
+            if cond is not None and getattr(cond, "_waiters", None):
+                continue
+            for iface in self.ifaces:
+                self._state.pop((host, iface.name), None)
+            del self._by_host[host]
+            self._cond.pop(host, None)
+            self.rotation.pop(host, None)
+            self._host_last.pop(host, None)
+            if self.unreachable_until.get(host, 0.0) <= now:
+                self.unreachable_until.pop(host, None)
+            dropped += 1
+        return dropped
+
+    def _peek(self, host: str, iface: OutIface) -> _HostIfaceState:
+        """The state for reading only: the stored one, or a fresh one that is not stored."""
+        return self._state.get((host, iface.name)) or _FRESH
+
     def _st(self, host: str, iface: OutIface) -> _HostIfaceState:
         key = (host, iface.name)
         st = self._state.get(key)
@@ -329,13 +360,15 @@ class OutboundPool:
             cands = [i for i in self.ifaces if i.up and i.name not in tried]
             if not cands:
                 raise AllInterfacesResting(0.0)
-            awake = [i for i in cands if self._st(host, i).rest_until <= now]
+            # _peek: an interface never used for this host has a fresh state, but none is stored for it
+            # (tens of thousands of sites times every interface would fill memory)
+            awake = [i for i in cands if self._peek(host, i).rest_until <= now]
             if not awake:
-                raise AllInterfacesResting(min(self._st(host, i).rest_until for i in cands) - now)
-            free = [i for i in awake if self._st(host, i).inflight < limits.concurrency]
+                raise AllInterfacesResting(min(self._peek(host, i).rest_until for i in cands) - now)
+            free = [i for i in awake if self._peek(host, i).inflight < limits.concurrency]
             if free:
                 def rank(i: OutIface) -> tuple:
-                    st = self._st(host, i)
+                    st = self._peek(host, i)
                     wait = max(0.0, st.last_start + limits.interval - now)
                     # Last: overall use, so a host's first requests (all interfaces equal for it)
                     # go to the least-used interfaces instead of always the first one listed.

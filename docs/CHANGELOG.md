@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.6 — 2026-12-17
+
+- **The web port's sites no longer fill memory.** Choosing an interface for a host stored a state for every interface (47), used or not: with domainfinder's re-run on the web port, 120,000 such states an hour for 2,500 new sites (found with `/debug/memory`). Now only the interface chosen gets one. And what is kept about a web-port site or a directly asked nameserver (states, lock, rotation counts) is forgotten after 30 idle minutes, when it is not resting; sources are kept.
+
 ## 0.15.5 — 2026-12-17
 
 - **`GET /debug/memory`** on the admin port: the sizes of the service's tables (requests in flight, per-host state, TLS contexts...), the process's size and, when the service was started with `SOURCECACHE_TRACEMALLOC=1`, the 25 places where Python allocated the most. To find what grows when the web port serves thousands of sites.
