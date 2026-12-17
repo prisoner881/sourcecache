@@ -302,12 +302,13 @@ class OutboundPool:
 
     # -- scheduling --------------------------------------------------------------------
     def forget_idle_sites(self, idle: float = 1800.0) -> int:
-        """Drop what is kept about web-port sites and directly asked nameservers unused for ``idle``
-        seconds and not resting: thousands of them a day would otherwise stay in memory for good.
-        Sources are kept (their counts are reported)."""
+        """Drop what is kept about hosts unused for ``idle`` seconds and not resting (their per-interface
+        states and lock: nothing in them matters after that long), so thousands of web-port sites and
+        directly asked nameservers a day, and those reloaded at start-up, do not stay in memory for good.
+        The rotation counts of sources are kept (they are reported)."""
         now = time.monotonic()
         dropped = 0
-        for host in [h for h in self._by_host if h in self.web_hosts]:
+        for host in list(self._by_host):
             states = self._by_host[host]
             if any(st.inflight or st.rest_until > now or st.last_start > now - idle for st in states):
                 continue
@@ -318,8 +319,9 @@ class OutboundPool:
                 self._state.pop((host, iface.name), None)
             del self._by_host[host]
             self._cond.pop(host, None)
-            self.rotation.pop(host, None)
             self._host_last.pop(host, None)
+            if host in self.web_hosts:
+                self.rotation.pop(host, None)
             if self.unreachable_until.get(host, 0.0) <= now:
                 self.unreachable_until.pop(host, None)
             dropped += 1

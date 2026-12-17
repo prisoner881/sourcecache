@@ -4,7 +4,7 @@ Versioning: bug fixes and minor changes raise the last number (0.0.x), new featu
 
 ## 0.15.6 — 2026-12-17
 
-- **The web port's sites no longer fill memory.** Choosing an interface for a host stored a state for every interface (47), used or not: with domainfinder's re-run on the web port, 120,000 such states an hour for 2,500 new sites (found with `/debug/memory`). Now only the interface chosen gets one. And what is kept about a web-port site or a directly asked nameserver (states, lock, rotation counts) is forgotten after 30 idle minutes, when it is not resting; sources are kept.
+- **The web port's sites no longer fill memory.** Choosing an interface for a host stored a state for every interface (47), used or not: with domainfinder's re-run on the web port, 120,000 such states an hour for 2,500 new sites (found with `/debug/memory`). Now only the interface chosen gets one. And what is kept about any host (its per-interface states and lock) is forgotten after 30 idle minutes when it is not resting, including the states reloaded at start-up; sources keep their reported rotation counts.
 
 ## 0.15.5 — 2026-12-17
 
