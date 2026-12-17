@@ -602,3 +602,14 @@ def test_only_if_cached_never_goes_upstream(tmp_path, upstream):
             assert r.headers["x-source-cache"].startswith("STALE") and upstream.count("q=kept") == 1
 
     run(t())
+
+
+def test_debug_memory_reports_the_tables(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, ports, _):
+            async with httpx.AsyncClient() as a:
+                r = await a.get(f"http://127.0.0.1:{ports['admin']}/debug/memory")
+            d = r.json()
+            assert r.status_code == 200 and "tls_contexts" in d["sizes"] and d["rss_kb"] > 0
+
+    run(t())

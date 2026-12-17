@@ -23,7 +23,12 @@ def _config(path: str | None) -> cfgmod.Config:
 
 
 def cmd_serve(args) -> int:
+    import os
+    import tracemalloc
+
     from .app import serve
+    if os.environ.get("SOURCECACHE_TRACEMALLOC"):
+        tracemalloc.start(1)  # for /debug/memory; costs some speed and memory
     c = _config(args.config)
     asyncio.run(serve(c, check_public_ips=not args.no_ip_check))
     return 0

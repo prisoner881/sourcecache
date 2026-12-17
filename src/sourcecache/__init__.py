@@ -1,3 +1,3 @@
 """sourcecache: a shared cache in front of rate-limited public data sources."""
 
-__version__ = "0.15.4"
+__version__ = "0.15.5"

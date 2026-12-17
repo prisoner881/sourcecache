@@ -1,6 +1,7 @@
 """Admin endpoint: health, statistics, purge, prune and the CA certificate.
 
     GET  /healthz                   "ok" (never needs the token)
+    GET  /debug/memory              JSON: table sizes, process size, top allocations (SOURCECACHE_TRACEMALLOC=1)
     GET  /stats                     JSON: per-source hits, misses, upstream requests saved, stored
                                     entries and bytes; per-interface requests, 429s, errors; resting hosts
     GET  /ca.pem                    the CA certificate tools must trust
@@ -71,6 +72,34 @@ class AdminServer:
         finally:
             writer.close()
 
+    def _memory(self) -> dict:
+        """What the service holds in memory: its tables' sizes, the process's size, and with
+        SOURCECACHE_TRACEMALLOC=1 at start-up, where Python allocated the most."""
+        import gc
+        import tracemalloc
+
+        svc, pool = self.service, self.service.pool
+        sizes = {
+            "inflight": len(svc._inflight), "tasks": len(svc._tasks),
+            "store_hits_pending": len(getattr(svc.store, "_hits", {})),
+            "pool_state": len(pool._state), "pool_by_host": len(pool._by_host),
+            "pool_conditions": len(pool._cond), "pool_rotation": len(pool.rotation),
+            "pool_unreachable": len(pool.unreachable_until), "pool_web_hosts": len(pool.web_hosts),
+            "pool_used_pending": len(pool._used), "pool_outcomes_pending": len(pool._outcomes),
+            "tls_contexts": len(self.ca._contexts), "gc_objects": len(gc.get_objects()),
+        }
+        out = {"sizes": sizes}
+        try:
+            with open("/proc/self/status") as f:
+                out["rss_kb"] = int(f.read().split("VmRSS:")[1].split()[0])
+        except (OSError, IndexError, ValueError):
+            pass
+        if tracemalloc.is_tracing():
+            snap = tracemalloc.take_snapshot()
+            out["top"] = [f"{st.size / 1e6:.1f} MB {st.count} blocks {st.traceback.format()[-1].strip()}"
+                          for st in snap.statistics("lineno")[:25]]
+        return out
+
     async def _route(self, head: httpio.RequestHead, writer) -> None:
         parts = urlsplit(head.target)
         path, q = parts.path, {k: v[-1] for k, v in parse_qs(parts.query).items()}
@@ -80,6 +109,9 @@ class AdminServer:
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])
         if path == "/stats" and head.method == "GET":
             body = json.dumps(await self.service.stats(), indent=2, sort_keys=True) + "\n"
+            return await httpio.simple(writer, 200, body, ctype="application/json")
+        if path == "/debug/memory" and head.method == "GET":
+            body = json.dumps(self._memory(), indent=1) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")
         if path == "/ca.pem" and head.method == "GET":
             return await httpio.write_response(writer, 200, [("Content-Type", "application/x-pem-file")],
