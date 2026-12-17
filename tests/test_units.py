@@ -495,7 +495,10 @@ def test_shared_public_ip_still_stops_startup():
 
 def test_free_port_never_repeats(monkeypatch):
     from . import conftest
-    draws = iter([21001, 21001, 21001, 21002])
+    import itertools
+    real = conftest.random.randint
+    # the same port drawn again after it was given; then any (21001 may be in use on this machine)
+    draws = itertools.chain([21001, 21001, 21001], iter(lambda: real(20000, 32000), None))
     monkeypatch.setattr(conftest, "_given", set())
     monkeypatch.setattr(conftest.random, "randint", lambda a, b: next(draws))
     assert conftest.free_port() != conftest.free_port()

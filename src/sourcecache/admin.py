@@ -94,6 +94,13 @@ class AdminServer:
                 out["rss_kb"] = int(f.read().split("VmRSS:")[1].split()[0])
         except (OSError, IndexError, ValueError):
             pass
+        from asyncio import sslproto
+        states: dict[str, int] = {}
+        for o in gc.get_objects():
+            if isinstance(o, sslproto.SSLProtocol):
+                key = f"{getattr(o, '_state', '?')}" + (" closed" if getattr(o, "_transport", None) is None else "")
+                states[key] = states.get(key, 0) + 1
+        out["tls_connections_in_memory"] = states
         if tracemalloc.is_tracing():
             snap = tracemalloc.take_snapshot()
             out["top"] = [f"{st.size / 1e6:.1f} MB {st.count} blocks {st.traceback.format()[-1].strip()}"

@@ -235,4 +235,9 @@ async def _close(writer: asyncio.StreamWriter) -> None:
         writer.close()
         await asyncio.wait_for(writer.wait_closed(), 5)
     except Exception:  # noqa: BLE001
-        pass
+        # A client that drops a TLS connection without closing it properly leaves the TLS layer waiting
+        # for the other side's close: abort, so the connection and its buffers are freed now
+        try:
+            writer.transport.abort()
+        except Exception:  # noqa: BLE001
+            pass
