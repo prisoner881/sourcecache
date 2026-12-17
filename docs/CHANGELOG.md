@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.3 — 2026-12-17
+
+- **A nameserver that refuses a question is asked once, and its refusal passed on.** For questions put to one particular nameserver (domainfinder's re-run b18), a REFUSED reply was taken for a block on that address: the question went to two more interfaces, and each was recorded as "blocked" (15 such records an hour for each of several nameservers). A nameserver refuses questions about zones it does not serve (a lame delegation), the same from every address: the reply now goes back to the tool at once, not stored and not counted against the interface.
+
 ## 0.15.2 — 2026-12-17
 
 - **HackerTarget's answers are kept 60 days after they expire** (`stale_for: 60d` on the source): domainfinder's re-runs answer HackerTarget from the cache only (`only-if-cached`), and its own cache kept those answers up to 60 days. Expired answers are now pruned per source, so one source's longer `stale_for` no longer keeps every other source's expired answers that long.

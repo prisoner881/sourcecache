@@ -298,11 +298,9 @@ class DnsZones:
                 continue
             finally:
                 await self.pool.release(host, iface)
-            if reply.rcode() == dns.rcode.REFUSED:
-                why = "refused"
-                self.pool.refused(host, iface, self.config.default_cooldown, kind="blocked", retry_from="default",
-                                  detail=why, source=DIRECT)
-                continue
+            # A REFUSED reply is the server's answer, not a block on this address: a nameserver refuses
+            # questions about zones it does not serve (a lame delegation), the same from every address.
+            # The tool reads it as "not authoritative"; it is not stored, nor counted against the interface.
             self.pool.note(host, iface, "ok")
             body = reply.to_wire(max_size=65535)
             ttls = [rrset.ttl for section in (reply.answer, reply.authority) for rrset in section]

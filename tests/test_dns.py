@@ -386,3 +386,24 @@ def test_a_question_for_one_server_is_asked_there_and_cached_per_server(tmp_path
             assert st["requests"] == 3 and st["hits"] == 1 and st["stored"] == 2
 
     run(t())
+
+
+def test_a_nameserver_that_refuses_is_asked_once_and_its_refusal_passed_on(tmp_path, upstream):
+    """A lame nameserver refuses questions about zones it does not serve: the same from every address."""
+    import socket as _socket
+    import struct as _struct
+
+    from sourcecache.dnszones import DIRECT_OPTION
+
+    async def t():
+        server = FakeDns(lambda q, c, tcp: rcode(q, dns.rcode.REFUSED, aa=False))
+        async with server.serving(), setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, zone, res):
+            opt = dns.edns.GenericOption(DIRECT_OPTION, _struct.pack("!H", server.port) + _socket.inet_aton("127.0.0.1"))
+            r = await ask("lame.example", "NS", use_edns=0, options=[opt])
+            assert r.rcode() == dns.rcode.REFUSED and any(o.otype == DIRECT_OPTION for o in r.options)
+            assert len(server.asked) == 1  # not from the other interfaces
+            await app.pool.flush_refusals()
+            assert not [e for e in await app.store.refusals(0) if e["host"] == "127.0.0.1"]
+            assert (await app.service.stats())["sources"]["dns_direct"]["not_stored"] == {"REFUSED": 1}
+
+    run(t())
