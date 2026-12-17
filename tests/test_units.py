@@ -548,3 +548,17 @@ def test_expired_answers_are_kept_per_source(tmp_path):
         await st.close()
 
     asyncio.run(t())
+
+
+def test_tls_contexts_are_kept_least_recently_used_first(tmp_path, monkeypatch):
+    """The web port meets thousands of sites: the contexts kept are the ones still in use."""
+    from sourcecache import certs
+
+    certs.create_ca(tmp_path / "ca.pem", tmp_path / "ca.key")
+    a = certs.Authority(tmp_path / "ca.pem", tmp_path / "ca.key")
+    monkeypatch.setattr(certs, "LEAF_CACHE", 2)
+    first = a.context_for("a.example")
+    a.context_for("b.example")
+    assert a.context_for("a.example") is first  # used again: now the most recent
+    a.context_for("c.example")  # drops b, the least recently used
+    assert set(a._contexts) == {"a.example", "c.example"}

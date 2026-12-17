@@ -26,7 +26,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 CA_DAYS = 3650
 LEAF_DAYS = 7
 RENEW_BEFORE = dt.timedelta(days=1)
-LEAF_CACHE = 4096
+LEAF_CACHE = 1024  # TLS contexts kept (about 35 KB each), least recently used dropped first
 
 
 def _now() -> dt.datetime:
@@ -113,6 +113,7 @@ class Authority:
         with self._lock:
             hit = self._contexts.get(host)
             if hit and hit[1] - _now() > RENEW_BEFORE:
+                self._contexts[host] = self._contexts.pop(host)  # most recently used last
                 return hit[0]
             pem, expires = self._issue(host)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

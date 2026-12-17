@@ -163,6 +163,7 @@ class OutboundPool:
         self.config = config
         self.ifaces: list[OutIface] = []
         self._state: dict[tuple[str, str], _HostIfaceState] = {}
+        self._by_host: dict[str, list[_HostIfaceState]] = {}  # the same states, per host (no scan of all)
         self._cond: dict[str, asyncio.Condition] = {}
         self._tls = ssl.create_default_context()
         # per upstream host: how often moving to another interface helped
@@ -302,6 +303,7 @@ class OutboundPool:
         st = self._state.get(key)
         if st is None:
             st = self._state[key] = _HostIfaceState()
+            self._by_host.setdefault(host, []).append(st)
         return st
 
     def _condition(self, host: str) -> asyncio.Condition:
@@ -435,7 +437,7 @@ class OutboundPool:
         stated_waits: list[float | None] = []  # per refusal: the retry time the source stated, if it did
         rot = self.rotation.setdefault(host, Counter())
         now_m = time.monotonic()
-        resting_before = any(st.rest_until > now_m for (h, _), st in self._state.items() if h == host)
+        resting_before = any(st.rest_until > now_m for st in self._by_host.get(host, ()))
         while True:
             refused_so_far = last_429 is not None or last_error is not None
             give_up = refused_so_far and (len(tried) >= self.config.max_tries or bursts >= BURST_TRIES)

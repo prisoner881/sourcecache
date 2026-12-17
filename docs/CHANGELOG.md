@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.4 — 2026-12-17
+
+- **Less memory and less work per request with thousands of sites on the web port.** Each site's TLS context (about 35 KB) was kept up to 4,096 of them, dropping the oldest created rather than the least recently used: with domainfinder's re-run on the web port, the service grew by about 75 MB an hour. Now at most 1,024 are kept, least recently used dropped first. And each request no longer scans the rest state of every host and interface seen (tens of thousands with sites): the states are indexed by host.
+
 ## 0.15.3 — 2026-12-17
 
 - **A nameserver that refuses a question is asked once, and its refusal passed on.** For questions put to one particular nameserver (domainfinder's re-run b18), a REFUSED reply was taken for a block on that address: the question went to two more interfaces, and each was recorded as "blocked" (15 such records an hour for each of several nameservers). A nameserver refuses questions about zones it does not serve (a lame delegation), the same from every address: the reply now goes back to the tool at once, not stored and not counted against the interface.
