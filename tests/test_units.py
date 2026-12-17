@@ -527,3 +527,24 @@ def test_only_sources_are_answered():
     with pytest.raises(config.ConfigError, match="sources only"):
         config.parse({"passthrough": "direct"})
     assert config.parse({"passthrough": "reject"})
+
+
+def test_expired_answers_are_kept_per_source(tmp_path):
+    """A source's own stale_for (HackerTarget: 60 days, for domainfinder's cache-only re-runs) keeps its
+    expired answers longer; the others go after cache.stale_for."""
+    import asyncio
+
+    from sourcecache.store import Entry, SQLiteStore
+
+    async def t():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        now, day = 1_800_000_000.0, 86400
+        for name in ("hackertarget", "crtsh"):
+            await st.put(Entry(key=name.encode(), source=name, host="h", request="r", status=200, headers=[],
+                               body=b"x", fetched_at=now - 50 * day, expires_at=now - 40 * day, negative=False))
+        assert await st.prune(now=now, keep_expired=30 * day, keep_by_source={"hackertarget": 60 * day}) == 1
+        assert await st.get(b"hackertarget", now=now, stale_for=60 * day) is not None
+        assert await st.get(b"crtsh", now=now, stale_for=90 * day) is None
+        await st.close()
+
+    asyncio.run(t())

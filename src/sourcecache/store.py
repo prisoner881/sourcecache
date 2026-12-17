@@ -132,7 +132,8 @@ class SourceStats:
 class Store(Protocol):
     async def get(self, key: bytes, now: float | None = None, stale_for: float = 0.0) -> Entry | None: ...
     async def put(self, entry: Entry) -> None: ...
-    async def prune(self, now: float | None = None, keep_expired: float = 0.0) -> int: ...
+    async def prune(self, now: float | None = None, keep_expired: float = 0.0,
+                    keep_by_source: dict[str, float] | None = None) -> int: ...
     async def purge(self, *, source: str | None = None, host: str | None = None,
                     key: bytes | None = None, everything: bool = False) -> int: ...
     async def stats(self) -> dict[str, SourceStats]: ...
@@ -233,23 +234,30 @@ class SQLiteStore:
 
         await self._run(w)
 
-    async def prune(self, now: float | None = None, keep_expired: float = 0.0) -> int:
+    async def prune(self, now: float | None = None, keep_expired: float = 0.0,
+                    keep_by_source: dict[str, float] | None = None) -> int:
         """Delete every answer that expired more than ``keep_expired`` ago (expired answers are kept that long
-        to stand in for failed lookups), in batches so readers are not blocked for long."""
+        to stand in for failed lookups; ``keep_by_source`` sets another time for some sources), in batches so
+        readers are not blocked for long."""
         now = time.time() if now is None else now
         events_before = now
-        now -= keep_expired
+        own = dict(keep_by_source or {})
 
         def d() -> int:
             db = self._conn()
             total = 0
-            while True:
-                cur = db.execute(
-                    "DELETE FROM cache_entry WHERE rowid IN"
-                    " (SELECT rowid FROM cache_entry WHERE expires_at <= ? LIMIT ?)", (now, self.prune_batch))
-                total += cur.rowcount
-                if cur.rowcount < self.prune_batch:
-                    break
+            rules = [(f" AND source = ?", (name,), now - keep) for name, keep in own.items()]
+            others = ",".join("?" * len(own))
+            rules.append((f" AND source NOT IN ({others})" if own else "", tuple(own), now - keep_expired))
+            for where, args, before in rules:
+                while True:
+                    cur = db.execute(
+                        "DELETE FROM cache_entry WHERE rowid IN"
+                        f" (SELECT rowid FROM cache_entry WHERE expires_at <= ?{where} LIMIT ?)",
+                        (before, *args, self.prune_batch))
+                    total += cur.rowcount
+                    if cur.rowcount < self.prune_batch:
+                        break
             db.execute("DELETE FROM rate_limit_event WHERE at < ?", (events_before - EVENT_DAYS * 86400,))
             db.execute("DELETE FROM availability WHERE available_at < ?", (events_before - EVENT_DAYS * 86400,))
             db.execute("DELETE FROM outcome WHERE slot < ?", (events_before - EVENT_DAYS * 86400,))

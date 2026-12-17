@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.2 — 2026-12-17
+
+- **HackerTarget's answers are kept 60 days after they expire** (`stale_for: 60d` on the source): domainfinder's re-runs answer HackerTarget from the cache only (`only-if-cached`), and its own cache kept those answers up to 60 days. Expired answers are now pruned per source, so one source's longer `stale_for` no longer keeps every other source's expired answers that long.
+
 ## 0.15.1 — 2026-12-16
 
 - **A site whose name does not exist is asked once, and counts against no address.** On the web port, candidate domains that no longer resolve were tried from two interfaces and recorded as refusals from both (235 in an hour of domainfinder's test). A failed name lookup is the same from every interface: the request now ends at once with a 502 ("no such host"), marked `X-Source-Cache: ERROR`, and nothing is recorded against the interface. (The same as 0.10.6 did for WHOIS servers.)

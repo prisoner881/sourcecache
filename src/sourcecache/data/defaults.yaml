@@ -177,6 +177,8 @@ sources:
     reject_body: ['(?i)^\s*error', '(?i)api count exceeded', '(?i)increase quota']
     rate_limit_body: ['(?i)api count exceeded', '(?i)increase quota']   # a daily quota per IP: next interface
     rate_limit_reset_utc: "01:10"     # the free quota resets daily at 01:10 UTC: that IP rests until then
+    stale_for: 60d                    # domainfinder's re-runs answer HackerTarget from the cache only
+                                      # (only-if-cached): kept at least as long as its own cache kept them
     limits: {concurrency: 1, interval: 1500ms}
 
   - name: commoncrawl                 # hypermass

@@ -24,7 +24,7 @@ from urllib.parse import parse_qsl
 import dns.message
 
 from . import learn, keys, ttl as ttlmod, validate
-from .config import Config, Source, keep_expired
+from .config import Config, Source, keep_by_source, keep_expired
 from .dnszones import DnsZones
 from . import crtsh_db
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
@@ -185,7 +185,8 @@ class CacheService:
 
     async def prune(self) -> int:
         t0 = time.time()
-        n = await self.store.prune(keep_expired=keep_expired(self.config))
+        n = await self.store.prune(keep_expired=keep_expired(self.config),
+                                   keep_by_source=keep_by_source(self.config))
         self.last_prune = {"at": t0, "deleted": n, "seconds": round(time.time() - t0, 3)}
         if n:
             log.info("pruned %d expired answers", n)

@@ -480,9 +480,14 @@ def load(path: str | Path | None) -> Config:
 
 
 def keep_expired(c: "Config") -> float:
-    """How long the cache keeps expired answers: the longest any of them may stand in for a failed lookup."""
+    """How long the cache keeps expired answers of sources without their own ``stale_for`` (and of DNS)."""
+    return max(c.stale_for, c.dns_stale_for)
+
+
+def keep_by_source(c: "Config") -> dict[str, float]:
+    """The sources that keep expired answers for a time of their own."""
     sources = c.sources + ([c.web] if c.web_listen else [])
-    return max([c.stale_for, c.dns_stale_for] + [s.stale_for for s in sources if s.stale_for is not None])
+    return {s.name: s.stale_for for s in sources if s.stale_for is not None}
 
 
 WEB = "web"  # the source name of the web port's pages

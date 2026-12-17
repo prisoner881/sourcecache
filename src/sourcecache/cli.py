@@ -119,10 +119,12 @@ def _with_store(args, fn):
 
 
 def cmd_prune(args) -> int:
-    from .config import keep_expired
-    keep = keep_expired(_config(args.config))
-    n = _with_store(args, lambda st: st.prune(keep_expired=keep))
-    print(f"deleted {n} answers that expired more than {keep / 86400:g} days ago")
+    from .config import keep_by_source, keep_expired
+    c = _config(args.config)
+    keep, own = keep_expired(c), keep_by_source(c)
+    n = _with_store(args, lambda st: st.prune(keep_expired=keep, keep_by_source=own))
+    print(f"deleted {n} answers that expired more than {keep / 86400:g} days ago"
+          + "".join(f"; {k}: {v / 86400:g} days" for k, v in sorted(own.items())))
     return 0
 
 
