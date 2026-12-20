@@ -30,6 +30,11 @@ def values(rrset):
     return sorted(r.to_text() for r in rrset)
 
 
+def without_asns(texts):
+    """A Team Cymru answer without its first field, the list of ASNs announcing the prefix."""
+    return sorted(t.split("|", 1)[-1].strip() for t in texts)
+
+
 def test_cymru_lookups_come_from_its_own_servers_over_many_ips(live):
     live.call(live.app.store.purge(source="dns"))
     before = live.stats()["sources"].get("dns", {})
@@ -42,7 +47,9 @@ def test_cymru_lookups_come_from_its_own_servers_over_many_ips(live):
             ordinary = dns.resolver.resolve(qname(ip), "TXT")
         except dns.exception.DNSException:
             continue  # the ordinary resolver sometimes gets no answer from these servers: nothing to compare
-        assert values(r.answer[0]) == values(ordinary)
+        # The ordinary resolver may hold an older copy (Team Cymru's records live 4 hours) while ours is
+        # fresh from its servers: a network's list of ASNs can differ; the prefix, country and registry not.
+        assert without_asns(values(r.answer[0])) == without_asns(values(ordinary))
     st = live.stats()
     if st["sources"]["dns"]["stored"] - before.get("stored", 0) < len(IPS):
         pytest.skip("Team Cymru's servers did not answer every question; the resolver did")
