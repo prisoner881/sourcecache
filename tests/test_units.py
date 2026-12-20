@@ -565,3 +565,37 @@ def test_tls_contexts_are_kept_least_recently_used_first(tmp_path, monkeypatch):
     assert a.context_for("a.example") is first  # used again: now the most recent
     a.context_for("c.example")  # drops b, the least recently used
     assert set(a._contexts) == {"a.example", "c.example"}
+
+
+def test_a_url_httpx_will_not_send_and_a_tls_failure_are_errors_not_crashes(monkeypatch):
+    """Both reached the tool as 'internal error' (Dec 17, 18): now ordinary errors, 400 and 502."""
+    import asyncio
+    import ssl
+
+    import httpx
+
+    from sourcecache import outbound
+    from sourcecache.config import Limits
+
+    c = config.parse({"outbound": {"interfaces": [{"name": "lo0", "address": "127.0.0.1"}],
+                                   "public_ip_check": {"url": None}}})
+
+    async def t():
+        pool = outbound.OutboundPool(c)
+        await pool.start()
+        try:
+            for exc, status in ((httpx.InvalidURL("For absolute URLs, path must be empty or begin with '/'"), 400),
+                                (ssl.SSLError(1, "tlsv13 alert certificate required"), 502)):
+                async def send(*a, _e=exc, **k):
+                    raise _e
+                monkeypatch.setattr(pool, "_send", send)
+                try:
+                    await pool.request("GET", "https://site.example/x", [], None, Limits())
+                except outbound.UpstreamError as e:
+                    assert e.status == status
+                else:
+                    raise AssertionError("no error")
+        finally:
+            await pool.close()
+
+    asyncio.run(t())

@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.9 — 2026-12-20
+
+- **A URL httpx will not send, and a TLS failure, are ordinary errors.** On the web port they reached the tool as "internal error" (500) with a traceback in the log: an address httpx refuses to parse (Dec 17), and sites that demand a client certificate (Dec 18). Now a 400 and a 502 marked `X-Source-Cache: ERROR`.
+
 ## 0.15.8 — 2026-12-17
 
 - **Freed memory is handed back to the system every prune interval (glibc `malloc_trim`).** With domainfinder's re-run on the web port the process still grew by about 50 MB an hour while Python's own objects stayed near 20 MB (`/debug/memory`): answers and pages of up to several MB, read and freed on several threads, fragment the C heap. When more than 10 MB comes back, the log says how much.

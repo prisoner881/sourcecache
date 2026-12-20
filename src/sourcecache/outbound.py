@@ -536,6 +536,12 @@ class OutboundPool:
                 iface.errors += 1
                 self.note(host, iface, "network")
                 raise UpstreamError(f"{host}: {type(e).__name__}: {e}") from e
+            except httpx.InvalidURL as e:  # an address httpx will not send: the client's, not the host's doing
+                raise UpstreamError(f"{host}: not a valid URL ({e})", 400) from e
+            except ssl.SSLError as e:  # e.g. a site that demands a client certificate
+                iface.errors += 1
+                self.note(host, iface, "network")
+                raise UpstreamError(f"{host}: TLS failed ({getattr(e, 'reason', None) or e})") from e
             finally:
                 await self.release(host, iface)
             if _is_browser_check(resp):  # it refuses programs, not this address: no use asking from another
