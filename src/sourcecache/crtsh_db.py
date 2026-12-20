@@ -26,6 +26,7 @@ interfaces like every other request.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -43,7 +44,8 @@ HOST, PORT, USER, DBNAME = "crt.sh", 5432, "guest", "certwatch"
 POOL_HOST = "crt.sh:5432"  # the database's own per-interface limits and rest state
 LIMITS = Limits(concurrency=1, interval=0.0)  # crt.sh limits guest connections per address
 QUERY_TIMEOUT = 90.0
-LIMIT_QUERY_TIMEOUT = 300.0  # a search with its own row limit (domainfinder waits this long for one)
+LIMIT_QUERY_TIMEOUT = 240.0  # a search with its own row limit; domainfinder waits 360 s, the web API may follow
+FULL_RETRY_PAUSES = (3.0, 6.0, 12.0, 20.0)  # a patient search waits this long between tries when the pooler is full
 WEB_LIMIT = 10_000  # the web API's row limit
 MAX_LIMIT = 100_000
 CONNECT_TIMEOUT = 15.0
@@ -276,19 +278,28 @@ class CrtshDatabase:
             e.conn = conn
             raise
 
-    async def fetch(self, kind: str, sql: str, params: list[str],
-                    timeout: float = QUERY_TIMEOUT) -> UpstreamResponse | None:
-        """The answer from the database, or None: ask the web API instead."""
+    async def fetch(self, kind: str, sql: str, params: list[str], timeout: float = QUERY_TIMEOUT,
+                    patient: bool = False) -> UpstreamResponse | None:
+        """The answer from the database, or None: ask the web API instead.
+        ``patient`` (searches with their own row limit, which the web API cannot answer in full): the
+        database is asked even while paused, and a full pooler (crt.sh busy for everyone, not a fault
+        here) is waited out several times instead of counting as a failure."""
         tried: set[str] = set()
-        for _ in range(2):
-            r = await self._fetch_once(kind, sql, params, tried, timeout)
+        pauses = FULL_RETRY_PAUSES if patient else (0.0,)
+        for pause in (*pauses, None):
+            r = await self._fetch_once(kind, sql, params, tried, timeout, patient)
             if r is not _FULL:
                 return r
+            if pause is None:
+                break
+            if len(tried) >= len(self.pool.ifaces):
+                tried.clear()
+            await asyncio.sleep(pause)
         return None
 
     async def _fetch_once(self, kind: str, sql: str, params: list[str], tried: set[str],
-                          timeout: float = QUERY_TIMEOUT):
-        if time.monotonic() < self.paused_until:
+                          timeout: float = QUERY_TIMEOUT, patient: bool = False):
+        if time.monotonic() < self.paused_until and not patient:
             self._fallback("database paused after repeated failures")
             return None
         try:
@@ -303,7 +314,7 @@ class CrtshDatabase:
             conn = getattr(e, "conn", None)
             what = f"{type(e).__name__}: {e}".strip(": ")  # some errors (a timeout) have no message
             fatal = not isinstance(e, PgError) or e.fatal
-            if isinstance(e, PgError) and "max_client_conn" in str(e) and len(tried) < 2:
+            if isinstance(e, PgError) and "max_client_conn" in str(e) and (patient or len(tried) < 2):
                 # crt.sh's connection pooler is full for everyone right now; one more try, elsewhere
                 self.pool.refused(POOL_HOST, iface, 0.0, kind="pooler_full", retry_from="default",
                                   detail=str(e), source="crtsh")

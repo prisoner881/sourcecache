@@ -394,7 +394,7 @@ class CacheService:
             if sql is not None:
                 try:
                     db = await self.crtsh.fetch(*sql, timeout=crtsh_db.LIMIT_QUERY_TIMEOUT if limit
-                                                else crtsh_db.QUERY_TIMEOUT)
+                                                else crtsh_db.QUERY_TIMEOUT, patient=bool(limit))
                 except Exception:  # noqa: BLE001 - whatever went wrong, the web API can still answer
                     log.exception("crt.sh database route failed; asking the web API")
                     db = None

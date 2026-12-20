@@ -119,6 +119,15 @@ class FakePg:
         if self.mode == "close":
             writer.close()
             return
+        if self.mode.startswith("full"):  # crt.sh's pooler, full for everyone: refuses N logins
+            left = int(self.mode.split(":")[1])
+            if left > 0:
+                self.mode = f"full:{left - 1}"
+                err = b"SFATAL\x00C08P01\x00Mno more connections allowed (max_client_conn)\x00\x00"
+                writer.write(self.msg(b"E", err))
+                await writer.drain()
+                writer.close()
+                return
         if self.mode == "silent":  # accepts the connection and never replies
             await asyncio.sleep(30)
             writer.close()
@@ -341,5 +350,24 @@ def test_a_search_with_its_own_limit_never_stores_the_web_apis_cut_off_answer(tm
             assert r.headers["x-crtsh-route"] == "web"
             await c.get(other)
             assert upstream.count("O=Other") == 2
+
+    run(t())
+
+
+def test_a_search_with_its_own_limit_waits_out_a_full_pooler_and_a_pause(tmp_path, upstream, monkeypatch):
+    """b18 (Dec 17-18): the pooler was full 234 times and the database paused 109 times; domainfinder's
+    searches went to the web API, which failed for large organisations. A patient search does neither."""
+    monkeypatch.setattr(crtsh_db, "FULL_RETRY_PAUSES", (0.05, 0.05, 0.05, 0.05))
+    pg = FakePg(mode="full:3")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            app.service.crtsh.paused_until = __import__("time").monotonic() + 600  # paused after failures
+            r = await c.get("https://crt.sh/?O=Big%20Corp&output=json&limit=50000")
+            assert r.status_code == 200 and r.headers["x-crtsh-route"] == "database" and r.content == API_JSON
+            assert upstream.count() == 0 and app.service.crtsh._failures == 0  # a full pooler is not a fault here
+            # an ordinary search still takes the web API while the database is paused
+            await c.get("https://crt.sh/?q=example.com&output=json")
+            assert upstream.count() == 1
 
     run(t())
