@@ -398,9 +398,25 @@ class CacheService:
                 except Exception:  # noqa: BLE001 - whatever went wrong, the web API can still answer
                     log.exception("crt.sh database route failed; asking the web API")
                     db = None
+                cut = None
+                if (db is None and limit and limit > crtsh_db.WEB_LIMIT
+                        and "57014" in self.crtsh.last_why):
+                    # crt.sh cancelled the large search (its statement timeout): the same search with the
+                    # web API's row limit is far lighter, and still the database's rows; marked as cut there
+                    cut = crtsh_db.WEB_LIMIT
+                    log.info("crt.sh database: %s timed out at %d rows; asking for %d", req.query[:80], limit, cut)
+                    try:
+                        db = await self.crtsh.fetch(sql[0], crtsh_db.with_limit(sql[1], cut), sql[2],
+                                                    timeout=crtsh_db.QUERY_TIMEOUT, patient=True)
+                    except Exception:  # noqa: BLE001
+                        log.exception("crt.sh database route failed; asking the web API")
+                        db = None
+                    if db is not None:
+                        db.headers = [(k, v) for k, v in db.headers if k.lower() != "x-crtsh-route"] + [
+                            ("X-Crtsh-Route", f"database (limit {cut})"), ("X-Crtsh-Limit", str(cut))]
                 if db is not None:
                     mm.database += 1
-                    if limit and crtsh_db.truncated(db.body, limit):
+                    if limit and crtsh_db.truncated(db.body, cut or limit):
                         earlier = await self._earlier(source, key)
                         if earlier is not None:
                             db.body = crtsh_db.merge_earlier(db.body, earlier.body,

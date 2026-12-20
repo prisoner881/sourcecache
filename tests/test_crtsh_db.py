@@ -158,7 +158,7 @@ class FakePg:
                     pos += 4 + size
             elif kind == b"S":
                 self.queries.append((sql, params))
-                if self.mode == "error":
+                if self.mode == "error" or (self.mode == "slow_large" and "LIMIT 50000" in sql):
                     err = b"SERROR\x00C57014\x00Mcanceling statement due to statement timeout\x00\x00"
                     writer.write(self.msg(b"E", err) + self.msg(b"Z", b"I"))
                     continue
@@ -369,5 +369,21 @@ def test_a_search_with_its_own_limit_waits_out_a_full_pooler_and_a_pause(tmp_pat
             # an ordinary search still takes the web API while the database is paused
             await c.get("https://crt.sh/?q=example.com&output=json")
             assert upstream.count() == 1
+
+    run(t())
+
+
+def test_a_large_search_crtsh_cancels_is_asked_again_at_the_web_apis_limit(tmp_path, upstream):
+    """crt.sh cancels some 50,000-row searches (its statement timeout): the 10,000-row search, still from
+    the database, is far lighter; marked as cut there."""
+    pg = FakePg(mode="slow_large")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            r = await c.get("https://crt.sh/?O=Big%20Corp&output=json&limit=50000")
+            assert r.status_code == 200 and r.content == API_JSON
+            assert r.headers["x-crtsh-route"] == "database (limit 10000)" and r.headers["x-crtsh-limit"] == "10000"
+            assert "LIMIT 50000" in pg.queries[0][0] and "LIMIT 10000" in pg.queries[-1][0]
+            assert upstream.count() == 0
 
     run(t())

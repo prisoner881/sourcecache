@@ -147,6 +147,11 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     return ("search", sql, [value])
 
 
+def with_limit(sql: str, limit: int) -> str:
+    """The same search SQL with another row limit."""
+    return re.sub(r"LIMIT \d+", f"LIMIT {int(limit)}", sql, count=1)
+
+
 def requested_limit(query: str) -> int | None:
     """The row limit a search asks for with sourcecache's ``limit`` extension; None without (or a bad one)."""
     values = [v for k, v in parse_qsl(query, keep_blank_values=True) if k == "limit"]
@@ -239,8 +244,10 @@ class CrtshDatabase:
         self.paused_until = 0.0
         self.answered = 0
         self.fallbacks: dict[str, int] = {}
+        self.last_why = ""  # why the last request fell back
 
     def _fallback(self, why: str) -> None:
+        self.last_why = why
         self.fallbacks[why] = self.fallbacks.get(why, 0) + 1
 
     def _park(self, iface: OutIface, conn: PgConnection) -> None:

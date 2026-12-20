@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.11 — 2026-12-20
+
+- **A large crt.sh search that crt.sh cancels is asked again at 10,000 rows, from the database.** crt.sh's own statement timeout cancelled 13 of domainfinder's 50,000-row searches in the first hour of re-run b19. The same search with the web API's row limit is far lighter, and its rows still come from the database (the web API often fails outright for large organisations). It is marked `X-Crtsh-Route: database (limit 10000)` and `X-Crtsh-Limit: 10000`, so the tool knows the answer is cut at 10,000; earlier cut-off answers are merged as usual.
+
 ## 0.15.10 — 2026-12-20
 
 - **crt.sh searches with their own row limit wait for the database instead of falling to the web API.** In domainfinder's re-run b18 (Dec 17-18), 33 of 398 companies lost their crt.sh searches: crt.sh's connection pooler was full 234 times, each pair of full tries counted as a failure, three failures paused the database for 10 minutes (109 times, about 18 hours in all), and the searches went to the web API, which fails for large organisations (Autodesk lost 185 owned domains, Kaplan 167, KPMG 45). A search with `limit` now asks the database even while it is paused, waits out a full pooler (3, 6, 12, 20 s between tries) without counting it as a failure, and has 240 s (was 300) so that the web API still fits in domainfinder's 360 s when the database cannot answer.
