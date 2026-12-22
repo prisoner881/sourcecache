@@ -610,3 +610,29 @@ def test_registrar_rdap_servers_without_rdap_in_their_names():
     assert c.source_for("whois.aliyun.com", "/rdap/domain/example.cn").name == "rdap_registrar"
     assert c.source_for("whois.aliyun.com", "/whois/domain/example.cn") is None
     assert c.source_for("rdap.cscglobal.com", "/dbs/rdap-api/v1/domain/EXAMPLE.COM").name == "rdap_domain"
+
+
+def test_expired_copies_are_kept_until_90_days_old():
+    """Owner, Dec 22: keep the fallback copy up to 90 days. Each source keeps an expired answer 90 days
+    minus its own lifetime after expiry; DNS keeps its RFC 8767 day; an explicit time still wins."""
+    from sourcecache.config import load, parse, keep_by_source
+    day = 86400.0
+    c = load(None)
+    by = {s.name: s for s in c.sources}
+    assert c.keep_for == 90 * day
+    assert by["crtsh"].stale_for == 87 * day and by["rdap_domain"].stale_for == 87 * day
+    assert by["hackertarget"].stale_for == 83 * day and by["doh"].stale_for == 89 * day
+    assert c.web.stale_for == 60 * day and c.stale_for == 83 * day  # web pages live 30d; WHOIS 7d
+    assert c.dns_stale_for == day
+    for s in c.sources:
+        assert s.ttl + s.stale_for == 90 * day
+    old = parse({"cache": {"stale_for": "30d"}})  # one time after expiry for all, as before
+    assert old.keep_for is None and old.stale_for == 30 * day and old.sources[0].stale_for is None
+    own = parse({"web": {"stale_for": "7d"}})
+    assert own.web.stale_for == 7 * day
+
+
+def test_dns_answers_are_not_kept_longer_than_they_can_stand_in():
+    from sourcecache.config import load, keep_by_source
+    own = keep_by_source(load(None))
+    assert own["dns_lookup"] == own["dns_direct"] == own["dns"] == 86400.0 and own["crtsh"] == 87 * 86400.0

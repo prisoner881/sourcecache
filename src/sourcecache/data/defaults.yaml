@@ -34,8 +34,10 @@ cache:
   max_body: 512MiB          # larger answers are relayed but not stored
   honor_upstream_ttl: true  # a shorter Cache-Control max-age / Expires lowers the TTL...
   min_ttl: 1d               # ...but never below this (nor above the source's own ttl); sources may set min_ttl
-  stale_for: 30d            # expired answers are kept this long (at most 90d; sources may set stale_for) and given,
-                            # marked STALE, when the source fails, refuses or rests; never while it answers
+  keep_for: 90d             # expired answers are kept until they are this old (at most 120d) and given, marked
+                            # STALE, when the source fails, refuses or rests; never while it answers. Each source
+                            # keeps them keep_for minus its ttl after expiry, unless it sets stale_for (a time
+                            # after expiry, at most 90d). cache.stale_for instead: one time after expiry for all.
 
 outbound:
   interfaces: []            # empty: one pseudo-interface using the system's default route
@@ -93,7 +95,7 @@ whois:
 
 web:                        # pages fetched on the web port (when listen.web is set)
   ttl: 30d                  # as domainfinder keeps them, whatever the site's Cache-Control says
-  stale_for: 7d             # a copy at most this old stands in for a bot check, a 429/5xx or a dead site
+                            # an expired copy stands in for a bot check, a 429/5xx or a dead site (cache.keep_for)
   max_body: 8MiB            # larger pages get a 502
   connect_timeout: 6s
   timeout: 20s
@@ -189,8 +191,8 @@ sources:
     reject_body: ['(?i)^\s*error', '(?i)api count exceeded', '(?i)increase quota']
     rate_limit_body: ['(?i)api count exceeded', '(?i)increase quota']   # a daily quota per IP: next interface
     rate_limit_reset_utc: "01:10"     # the free quota resets daily at 01:10 UTC: that IP rests until then
-    stale_for: 60d                    # domainfinder's re-runs answer HackerTarget from the cache only
-                                      # (only-if-cached): kept at least as long as its own cache kept them
+                                      # domainfinder's re-runs answer it from the cache only (only-if-cached):
+                                      # kept, like every source, until 90 days old (cache.keep_for)
     limits: {concurrency: 1, interval: 1500ms}
 
   - name: commoncrawl                 # hypermass

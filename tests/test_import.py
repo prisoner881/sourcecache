@@ -49,7 +49,7 @@ def test_import_applies_sourcecache_rules(tmp_path):
     rows = [
         ("GET https://rdap.arin.net/registry/ip/8.8.8.8", NOW - 2 * DAY, resp(200, RDAP)),          # rdap_ip 7d: kept
         ("GET https://rdap.verisign.com/com/v1/domain/old.com", NOW - 4 * DAY, resp(200, RDAP)),    # expired: kept to stand in
-        ("GET https://rdap.verisign.com/com/v1/domain/older.com", NOW - 40 * DAY, resp(200, RDAP)),  # expired 37 days ago
+        ("GET https://rdap.verisign.com/com/v1/domain/older.com", NOW - 95 * DAY, resp(200, RDAP)),  # 95 days old: past keep_for
         ("GET https://rdap.verisign.com/com/v1/domain/new.com", NOW - HOUR, resp(200, RDAP)),
         ("GET https://rdap.org/domain/x.com", NOW - HOUR,
          {"status": 302, "url": "", "text": "", "headers": {"location": "https://rdap.verisign.com/com/v1/domain/x.com"}}),
@@ -105,7 +105,7 @@ def test_pages_and_crtsh_database_searches_are_imported(tmp_path):
         ("PAGE http://acme.example/", NOW - DAY, page(
             [("http://acme.example/", 301, "https://www.acme.example/"), ("https://www.acme.example/", 200, "")],
             200, "<html>Acme</html>")),
-        ("PAGE https://old.example/", NOW - 40 * DAY, page([("https://old.example/", 200, "")], 200, "<html>old</html>")),
+        ("PAGE https://old.example/", NOW - 95 * DAY, page([("https://old.example/", 200, "")], 200, "<html>old</html>")),
         ("PAGE https://bot.example/", NOW - DAY, page([("https://bot.example/", 403, "")], 403,
                                                       "<html><title>Just a moment...</title></html>")),
         ("PAGE https://big.example/", NOW - DAY, page([("https://big.example/", 200, "")], 200, "x" * 600_000)),

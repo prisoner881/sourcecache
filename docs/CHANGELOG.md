@@ -2,6 +2,15 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.16.0 — 2026-12-22
+
+- **Fallback copies are kept until they are 90 days old** (owner, 22 Dec). New setting `cache.keep_for` (default `90d`, at most `120d`), counted from when an answer was fetched. Each source now keeps an expired answer for 90 days minus its own lifetime, to stand in (marked STALE) when a fresh lookup fails, refuses or rests. It is still never used while the source answers.
+  - Before, it was kept 30 days after expiry; web pages 7 days, HackerTarget 60 days.
+  - Now: crt.sh and domain RDAP are kept 87 days after expiry, WHOIS, network RDAP, HackerTarget and other 7-day sources 83 days, web pages 60 days.
+  - DNS answers (`dns_lookup`, `dns_direct`) keep their 1 day (RFC 8767: addresses change). They are now also pruned 1 day after expiry, not after 30 days: older ones could never stand in.
+  - A source's own `stale_for`, `web.stale_for` or `cache.stale_for` still sets a time after expiry instead.
+  - Answers already deleted by the pruner are not brought back. Those still kept now stay longer, so the database grows by what it would otherwise have deleted.
+
 ## 0.15.13 — 2026-12-22
 
 - **A crt.sh pooler that stays full no longer pauses the database.** An ordinary crt.sh search that finds crt.sh's connection pooler full twice goes to the web API, as before, but this no longer counts as a database failure. On the night of 21–22 Dec, 63 such searches counted as failures. Three in a row paused the database for 10 minutes, and 82 more searches went to the web API with it. A full pooler means crt.sh is busy for everyone; the database is not broken. Patient searches (with their own row limit) still wait out a full pooler, as in 0.15.10.

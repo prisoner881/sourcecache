@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 MAX_TTL_CEILING = 30 * 86400  # the cache never keeps anything longer than 30 days
+MAX_KEEP = 120 * 86400.0  # longest keep_for: an expired copy is never older than this
 MAX_STALE = 90 * 86400.0  # longest an expired answer may be kept to stand in for a failed lookup
 
 _DUR = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)?\s*$", re.I)
@@ -173,7 +174,8 @@ class Config:
     max_body: int = 512 * 2**20
     honor_upstream_ttl: bool = True
     min_ttl: float = 86400.0  # an upstream-stated TTL never lowers a lifetime below this
-    stale_for: float = 30 * 86400.0  # expired answers are kept this long, to stand in when a lookup fails
+    stale_for: float = 83 * 86400.0  # expired answers are kept this long, to stand in when a lookup fails
+    keep_for: float | None = 90 * 86400.0  # ...or, set: until this long after they were fetched (stale_for = keep_for - ttl)
     dns_stale_for: float = 86400.0  # ordinary names (RFC 8767 serve-stale): an expired answer beats none
 
     interfaces: list[Interface] = field(default_factory=list)
@@ -377,9 +379,15 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.max_body = size(cache.get("max_body", "512MiB"), "cache.max_body")
     c.honor_upstream_ttl = bool(cache.get("honor_upstream_ttl", True))
     c.min_ttl = duration(cache.get("min_ttl", "1d"), "cache.min_ttl")
-    c.stale_for = duration(cache.get("stale_for", "30d"), "cache.stale_for")
-    if c.stale_for > MAX_STALE:
-        raise ConfigError("cache.stale_for: at most 90d")
+    if cache.get("stale_for") is not None:  # an explicit time after expiry, for every source without its own
+        c.keep_for = None
+        c.stale_for = duration(cache["stale_for"], "cache.stale_for")
+        if c.stale_for > MAX_STALE:
+            raise ConfigError("cache.stale_for: at most 90d")
+    else:
+        c.keep_for = duration(cache.get("keep_for", "90d"), "cache.keep_for")
+        if c.keep_for > MAX_KEEP:
+            raise ConfigError("cache.keep_for: at most 120d")
 
     out = merged.get("outbound", {}) or {}
     c.interfaces = []
@@ -465,6 +473,15 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
             raise ConfigError(f"whois pattern {p!r}: {e}") from None
 
     c.upstream_override = {str(k).lower(): str(v) for k, v in (merged.get("upstream_override") or {}).items()}
+    if c.keep_for is not None:
+        # an expired copy stands in for a failed lookup until it is keep_for old: each source keeps it
+        # keep_for minus its own lifetime after expiry (unless it sets stale_for itself)
+        def after_expiry(ttl: float) -> float:
+            return min(max(c.keep_for - ttl, 0.0), MAX_STALE)
+        for s in c.sources + [c.web]:
+            if s.stale_for is None:
+                s.stale_for = after_expiry(s.ttl)
+        c.stale_for = after_expiry(c.whois_ttl)  # WHOIS answers, and any source without a lifetime of its own
     return c
 
 
@@ -487,7 +504,10 @@ def keep_expired(c: "Config") -> float:
 def keep_by_source(c: "Config") -> dict[str, float]:
     """The sources that keep expired answers for a time of their own."""
     sources = c.sources + ([c.web] if c.web_listen else [])
-    return {s.name: s.stale_for for s in sources if s.stale_for is not None}
+    own = {s.name: s.stale_for for s in sources if s.stale_for is not None}
+    for name in ("dns", "dns_lookup", "dns_direct"):  # DNS answers stand in only dns.stale_for after expiry
+        own.setdefault(name, c.dns_stale_for)
+    return own
 
 
 WEB = "web"  # the source name of the web port's pages
@@ -503,5 +523,6 @@ def web_source(raw: dict, limits: Limits, max_ttl: float = MAX_TTL_CEILING) -> S
         name=WEB, hosts=["*"], ttl=ttl, negative_ttl=ttl, validate="web",
         cache_status=tuple(s for s in range(100, 500) if s != 429), negative_status=(),
         limits=limits, min_ttl=ttl,
-        stale_for=min(duration(raw.get("stale_for", "7d"), "web.stale_for"), MAX_STALE),
+        stale_for=None if raw.get("stale_for") is None else min(duration(raw["stale_for"], "web.stale_for"),
+                                                                MAX_STALE),
         max_body=size(raw.get("max_body", "8MiB"), "web.max_body"))
