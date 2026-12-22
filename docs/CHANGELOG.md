@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.17.2 — 2026-12-22
+
+- **A DNS blocklist's refusal is relayed but not kept.** Blocklists answer 127.0.0.1 (URIBL, SURBL) or an address in 127.255.255.0/24 (Spamhaus, Sender Score) when they refuse a resolver: one they block, or one over its free volume. That answer belongs to that moment. The DNS listener kept it for its TTL, and URIBL's refusal of its own test entry made a later mailchecker run drop URIBL as "refusing this resolver" for 35 minutes. RFC 5782 says 127.0.0.1 is never a listing, so such answers are now passed on without being stored (`not_stored`: "a blocklist's refusal code"). Real listings are kept as before.
+
 ## 0.17.1 — 2026-12-22
 
 - **`/discover` on the admin port, without a token.** It returns the proxy, web and DNS addresses, the CA certificate and how to ask for fresh data. The tools use sourcecache by default (owner, 22 Dec): at start-up they ask `/discover`, use the cache when it answers and go direct when it does not, with no settings of their own. Nothing in it is secret: local addresses and a public certificate.

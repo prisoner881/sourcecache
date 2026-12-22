@@ -426,3 +426,27 @@ def test_a_dns_question_can_ask_for_fresh_data(tmp_path, upstream):
             assert len(resolver.asked) == 2
 
     run(t())
+
+
+def test_a_blocklists_refusal_is_relayed_but_not_kept(tmp_path, upstream):
+    """URIBL answers 127.0.0.1 and Spamhaus/Sender Score 127.255.255.x to a resolver they refuse: that
+    belongs to the moment, so the next question asks again; real listings (127.0.0.2) are kept."""
+    def answer(q, c, tcp):
+        r = dns.message.make_response(q)
+        name = q.question[0].name.to_text()
+        ip = "127.0.0.1" if "uribl" in name else "127.255.255.255" if "senderscore" in name else "127.0.0.2"
+        r.answer.append(dns.rrset.from_text(q.question[0].name, 600, "IN", "A", ip))
+        return r
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q), answer) as (app, _, ask, zone, resolver):
+            for _ in range(2):
+                await ask("test.uribl.com.multi.uribl.com", "A")
+                await ask("2.0.0.127.score.senderscore.com", "A")
+                await ask("2.0.0.127.zen.example-bl.org", "A")
+            names = [n for _, n, _, _ in resolver.asked]
+            assert names.count("test.uribl.com.multi.uribl.com") == 2
+            assert names.count("2.0.0.127.score.senderscore.com") == 2
+            assert names.count("2.0.0.127.zen.example-bl.org") == 1
+
+    run(t())

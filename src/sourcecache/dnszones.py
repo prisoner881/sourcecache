@@ -201,6 +201,9 @@ class DnsZones:
             if not info.ok or life < 1:
                 mm.not_stored[info.reason or "no TTL"] += 1
                 return body
+            if _blocklist_refusal(got):
+                mm.not_stored["a blocklist's refusal code"] += 1
+                return body
             now = time.time()
             try:
                 await self.service.store.put(Entry(
@@ -562,6 +565,20 @@ class _Udp(asyncio.DatagramProtocol):
 
     def datagram_received(self, data: bytes, addr) -> None:
         self.server.datagram(self.transport, data, addr)
+
+
+def _blocklist_refusal(reply: dns.message.Message) -> bool:
+    """An A answer of 127.0.0.1 or in 127.255.255.0/24: how DNS blocklists say "refused" (a query through
+    a resolver they block, or over its free volume), never a listing (RFC 5782: 127.0.0.1 is never
+    listed). Such a refusal belongs to that moment and that resolver: kept, it stood in for real answers
+    (URIBL's refusal of its own test entry, Dec 22, made mailchecker drop URIBL from a later run)."""
+    for rrset in reply.answer:
+        if rrset.rdtype == dns.rdatatype.A:
+            for r in rrset:
+                a = r.to_text()
+                if a == "127.0.0.1" or a.startswith("127.255.255."):
+                    return True
+    return False
 
 
 def _directed_to(query: dns.message.Message) -> tuple[str, int] | None:
