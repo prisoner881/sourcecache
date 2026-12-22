@@ -120,7 +120,7 @@ How each tool reaches the cache:
 | structurefinder | `requests.Session` | Yes, for every request | `REQUESTS_CA_BUNDLE` |
 | hypermass | Go `http.ProxyFromEnvironment` | Yes, but its probe clients do too, so use hostname overrides | `SSL_CERT_FILE` |
 
-The existing caches stay in front of sourcecache: domainfinder's SQLite cache (3–7 days), structurefinder's 24-hour cache directory, and hypermass's graph database, which stores derived assets rather than raw answers.
+sourcecache replaces the tools' own caches (owner, 21 Dec 2026). domainfinder keeps no cache of its own when its source and web proxies are set (from b21's company after citigroup.com; `DOMAINFINDER_CACHE=1` brings it back); its old SQLite cache was imported one last time (`sourcecache import-domainfinder`) and archived. structurefinder keeps no cache directory when `--source-proxy` and `--web-proxy` are both set (`STRUCTUREFINDER_CACHE=1` brings it back; branch `feature/one-cache`). mailchecker and dnschecker only share identical lookups within one run, in memory. hypermass stores its findings in Postgres, which is its results, not a cache; its RDAP plugin's disk cache holds only IANA's bootstrap files.
 
 ## Session notes for whoever continues
 
