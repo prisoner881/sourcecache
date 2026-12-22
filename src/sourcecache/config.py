@@ -15,6 +15,8 @@ from typing import Any
 
 import yaml
 
+from .rdapbases import REGISTRAR, RdapBases
+
 MAX_TTL_CEILING = 30 * 86400  # the cache never keeps anything longer than 30 days
 MAX_KEEP = 120 * 86400.0  # longest keep_for: an expired copy is never older than this
 MAX_STALE = 90 * 86400.0  # longest an expired answer may be kept to stand in for a failed lookup
@@ -212,6 +214,8 @@ class Config:
 
     # Testing only: send requests for a host to another address (host -> "http://127.0.0.1:8080").
     upstream_override: dict[str, str] = field(default_factory=dict)
+    # RDAP servers learned from registries' answers and IANA's bootstrap file (rdapbases), filled at run time
+    rdap_bases: RdapBases = field(default_factory=RdapBases)
 
     # -- lookups -----------------------------------------------------------------------
     def source_for(self, host: str, path: str) -> Source | None:
@@ -219,12 +223,16 @@ class Config:
         for s in self.sources:
             if s.matches(host, path):
                 return s
+        kind = self.rdap_bases.kind(host, path)  # an RDAP server named by a registry or by IANA
+        if kind is not None:
+            name = "rdap_registrar" if kind == REGISTRAR else "rdap_domain"
+            return next((s for s in self.sources if s.name == name), None)
         return None
 
     def intercepts(self, host: str) -> bool:
         """Whether CONNECTs to this host are decrypted and handled by the cache."""
         host = host.lower()
-        return any(s.matches_host(host) for s in self.sources)
+        return any(s.matches_host(host) for s in self.sources) or self.rdap_bases.has_host(host)
 
     def is_source_request(self, host: str, path: str) -> bool:
         """Whether a request may be answered at all. On a host a source names, any path (unlisted ones

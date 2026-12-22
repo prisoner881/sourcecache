@@ -636,3 +636,31 @@ def test_dns_answers_are_not_kept_longer_than_they_can_stand_in():
     from sourcecache.config import load, keep_by_source
     own = keep_by_source(load(None))
     assert own["dns_lookup"] == own["dns_direct"] == own["dns"] == 86400.0 and own["crtsh"] == 87 * 86400.0
+
+
+def test_rdap_servers_are_learned_from_registry_answers_and_the_bootstrap_file():
+    """Dec 22: 13 registrars' RDAP servers named by registries' answers (cart-before.porkbun.horse,
+    www.webnames.ca, ...) were refused as "not a source" and asked directly, uncached."""
+    import json
+    from sourcecache.rdapbases import RdapBases, REGISTRAR, REGISTRY
+    b = RdapBases()
+    answer = {"links": [
+        {"rel": "self", "href": "https://rdap.verisign.com/com/v1/domain/X.COM"},
+        {"rel": "related", "type": "application/rdap+json", "href": "https://cart-before.porkbun.horse/rdap/domain/x.com"},
+        {"rel": "related", "type": "application/rdap+json", "href": "https://registrar.zdnsgtld.com/domain/X.COM"},
+        {"rel": "related", "type": "application/rdap+json", "href": "https://127.0.0.1/rdap/domain/x.com"},
+        {"rel": "related", "type": "text/html", "href": "https://www.example-registrar.com/whois/x.com"},
+        {"rel": "related", "href": "http://plain.example/rdap/domain/x.com"}]}
+    assert b.learn(json.dumps(answer).encode()) == 2
+    assert b.kind("cart-before.porkbun.horse", "/rdap/domain/other.com") == REGISTRAR
+    assert b.kind("cart-before.porkbun.horse", "/rdap/entity/123") == REGISTRAR
+    assert b.kind("cart-before.porkbun.horse", "/shop/cart") is None  # its website is not a source
+    assert b.kind("registrar.zdnsgtld.com", "/domain/Y.COM") == REGISTRAR
+    assert not b.has_host("127.0.0.1") and not b.has_host("www.example-registrar.com")
+    boot = {"services": [[["na"], ["https://keetmans.omadhina.co.na/"]], [["sr"], ["https://whois.sr/rdap/"]]]}
+    assert b.learn(json.dumps(boot).encode(), bootstrap=True) == 2
+    assert b.kind("whois.sr", "/rdap/domain/x.sr") == REGISTRY and b.kind("whois.sr", "/") is None
+    again = RdapBases()
+    again.load(b.dump())
+    assert again.kind("keetmans.omadhina.co.na", "/domain/x.na") == REGISTRY and len(again) == 4
+    assert b.learn(b"not json") == 0

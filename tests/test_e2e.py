@@ -613,3 +613,30 @@ def test_debug_memory_reports_the_tables(tmp_path, upstream):
             assert r.status_code == 200 and "tls_contexts" in d["sizes"] and d["rss_kb"] > 0
 
     run(t())
+
+
+def test_a_registrars_rdap_server_named_by_a_registry_is_learned_and_kept(tmp_path, upstream):
+    extra = {"upstream_override": {h: f"http://127.0.0.1:{upstream.port}"
+                                   for h in ("rdap.org", "shop.registrar.test", "crt.sh")}}
+    url = "https://shop.registrar.test/rdap/domain/linked.test"
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            with pytest.raises(httpx.TransportError):  # not known yet: refused, as before
+                await c.get(url)
+            r = await c.get("https://rdap.org/domain/linked.test")  # the registry's answer names it
+            assert r.status_code == 200
+            r = await c.get(url)
+            assert r.status_code == 200 and r.headers["x-source-cache"] == "MISS; source=rdap_registrar"
+            assert (await c.get(url)).headers["x-source-cache"] == "HIT; source=rdap_registrar"
+            with pytest.raises(httpx.TransportError):  # the registrar's website is still not a source
+                await c.get("https://shop.registrar.test/cart")
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):  # kept across a restart
+            for _ in range(50):
+                if app.config.rdap_bases.has_host("shop.registrar.test"):
+                    break
+                await asyncio.sleep(0.05)
+            r = await c.get(url)
+            assert r.headers["x-source-cache"] == "HIT; source=rdap_registrar"
+
+    run(t())

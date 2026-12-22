@@ -110,11 +110,14 @@ def make_handler(up: Upstream):
                 r = dns.message.make_response(qm)
                 r.answer.append(dns.rrset.from_text(qm.question[0].name, 300, "IN", "A", "192.0.2.7"))
                 return self._send(200, r.to_wire(), "application/dns-message")
-            if parts.path.startswith("/domain/"):
+            if parts.path.startswith(("/domain/", "/rdap/domain/")):
                 if parts.path.endswith("missing.test"):
                     return self._send(404, b"", "application/rdap+json")
-                return self._send(200, json.dumps({"objectClassName": "domain", "n": len(up.log)}).encode(),
-                                  "application/rdap+json")
+                doc = {"objectClassName": "domain", "n": len(up.log)}
+                if parts.path.endswith("linked.test"):  # a registry's answer naming the registrar's RDAP server
+                    doc["links"] = [{"rel": "related", "type": "application/rdap+json",
+                                     "href": "https://shop.registrar.test/rdap/domain/linked.test"}]
+                return self._send(200, json.dumps(doc).encode(), "application/rdap+json")
             if "html" in q:
                 return self._send(200, b"<html>error</html>", "text/html")
             extra = [("Cache-Control", f"max-age={q['maxage']}")] if "maxage" in q else []

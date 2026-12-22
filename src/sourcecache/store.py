@@ -139,6 +139,8 @@ class Store(Protocol):
     async def stats(self) -> dict[str, SourceStats]: ...
     async def flush_hits(self) -> None: ...
     async def fetched_at(self, key: bytes) -> float | None: ...
+    async def get_meta(self, name: str) -> str | None: ...
+    async def set_meta(self, name: str, value: str) -> None: ...
     async def record_refusal(self, event: dict) -> None: ...
     async def availability(self, now: float | None = None) -> list[dict]: ...
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]: ...
@@ -363,6 +365,30 @@ class SQLiteStore:
             answered = {name[len("answered:"):]: float(v) for name, v in db.execute(
                 "SELECT name, value FROM meta WHERE name LIKE 'answered:%'")}
             return {h: int(s or 1) for h, s, at in rows if at > answered.get(h, 0.0)}
+        return await self._run(q)
+
+    async def get_meta(self, name: str) -> str | None:
+        def q() -> str | None:
+            row = self._conn().execute("SELECT value FROM meta WHERE name = ?", (name,)).fetchone()
+            return row[0] if row else None
+        return await self._run(q)
+
+    async def set_meta(self, name: str, value: str) -> None:
+        def w() -> None:
+            self._conn().execute("INSERT INTO meta (name, value) VALUES (?, ?)"
+                                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value", (name, value))
+        await self._run(w)
+
+    async def rdap_bodies(self, after: bytes = b"", limit: int = 2000) -> list[tuple[bytes, str, bytes]]:
+        """(key, request, body) of stored RDAP domain answers and IANA bootstrap files, in key order
+        after ``after``: to learn the RDAP servers they name (rdapbases)."""
+        def q() -> list[tuple[bytes, str, bytes]]:
+            rows = self._conn().execute(
+                "SELECT key, request, body, encoding FROM cache_entry WHERE key > ? AND status = 200"
+                " AND (source IN ('rdap_domain', 'rdap_registrar')"
+                " OR (source = 'iana' AND request LIKE '%/rdap/dns.json'))"
+                " ORDER BY key LIMIT ?", (after, limit)).fetchall()
+            return [(k, r, zlib.decompress(b) if enc == "zlib" else bytes(b)) for k, r, b, enc in rows]
         return await self._run(q)
 
     async def host_answered(self, host: str) -> None:

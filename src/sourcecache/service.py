@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl
 
 import dns.message
 
-from . import learn, keys, ttl as ttlmod, validate
+from . import learn, keys, rdapbases, ttl as ttlmod, validate
 from .config import Config, Source, keep_by_source, keep_expired
 from .dnszones import DnsZones
 from . import crtsh_db
@@ -184,6 +184,46 @@ class CacheService:
     # -- background work ---------------------------------------------------------------
     def start(self) -> None:
         self._spawn(self._maintenance())
+        self._spawn(self._load_rdap_bases())
+
+    def _learn_rdap(self, source: Source, req: ClientRequest, r: UpstreamResponse) -> None:
+        """RDAP servers a stored answer names: registrars' (a registry's answer), registries' (IANA)."""
+        if r.status != 200:
+            return
+        if source.name in ("rdap_domain", "rdap_registrar"):
+            n = self.config.rdap_bases.learn(r.body)
+        elif source.name == "iana" and req.path.endswith("/rdap/dns.json"):
+            n = self.config.rdap_bases.learn(r.body, bootstrap=True)
+        else:
+            return
+        if n:
+            log.info("learned %d RDAP server(s) from %s%s", n, req.host, req.path[:80])
+
+    async def _load_rdap_bases(self) -> None:
+        """The RDAP servers learned before; once, those named by the answers already stored."""
+        bases = self.config.rdap_bases
+        try:
+            bases.load(await self.store.get_meta(rdapbases.META_KEY))
+            if await self.store.get_meta(rdapbases.META_KEY + ":backfilled") is None:
+                after, seen = b"", 0
+                while rows := await self.store.rdap_bodies(after):
+                    for key, request, body in rows:
+                        bases.learn(body, bootstrap=request.endswith("/rdap/dns.json"))
+                    after, seen = rows[-1][0], seen + len(rows)
+                    await asyncio.sleep(0)
+                await self.store.set_meta(rdapbases.META_KEY, bases.dump())
+                await self.store.set_meta(rdapbases.META_KEY + ":backfilled", repr(time.time()))
+                log.info("RDAP servers: %d learned from %d stored answers", len(bases), seen)
+            else:
+                log.info("RDAP servers: %d learned earlier", len(bases))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("loading learned RDAP servers failed")
+
+    async def _save_rdap_bases(self) -> None:
+        if self.config.rdap_bases.changed:
+            await self.store.set_meta(rdapbases.META_KEY, self.config.rdap_bases.dump())
 
     def _spawn(self, coro) -> asyncio.Task:
         t = asyncio.create_task(coro)
@@ -196,6 +236,7 @@ class CacheService:
         while True:
             try:
                 await self.store.flush_hits()
+                await self._save_rdap_bases()
                 await self.store.add_outcomes(self.pool.take_outcomes())
                 await self.store.set_last_use(self.pool.take_used())
                 if time.monotonic() >= next_prune:
@@ -228,6 +269,10 @@ class CacheService:
                 await t
             except BaseException:  # noqa: BLE001 - shutting down
                 pass
+        try:
+            await self._save_rdap_bases()
+        except Exception:  # noqa: BLE001 - shutting down; saved every minute anyway
+            pass
         await self.crtsh.close()
 
     # -- coalescing --------------------------------------------------------------------
@@ -533,6 +578,7 @@ class CacheService:
         try:
             await self.store.put(entry)
             mm.stored += 1
+            self._learn_rdap(source, req, r)
         except Exception:
             log.exception("cache write failed for %s", norm)
             mm.not_stored["write failed"] += 1

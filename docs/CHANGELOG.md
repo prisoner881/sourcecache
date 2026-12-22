@@ -2,6 +2,13 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.16.1 — 2026-12-22
+
+- **RDAP servers named by registries and by IANA are learned and served.** Registries' RDAP answers name the registrar's RDAP server in a `related` link. Thirteen of the 223 named this way fit no host pattern (`cart-before.porkbun.horse`, `www.webnames.ca`, `api.unstoppabledomains.com`, `www.above.com`, `whois.ename.com`, `whois.co.kr`, ...). Some ccTLD registries in IANA's RDAP bootstrap file (`keetmans.omadhina.co.na`, `whois.sr`, `whois.kyregistry.ky`) did not fit either. sourcecache refused them as "not a source", so domainfinder asked them directly, uncached and unshared.
+  - Each base URL named in a stored registry answer (source `rdap_registrar`) or in IANA's `dns.json` (source `rdap_domain`) is now served. Only RDAP lookups under that base are accepted (`domain/`, `entity/`, `nameserver/`); the same host's website stays refused.
+  - Addresses, `localhost` and plain HTTP are never learned.
+  - The bases are kept in the database (`meta` table), so a restart keeps them. On the first start, the answers already stored are read once to learn the servers they name.
+
 ## 0.16.0 — 2026-12-22
 
 - **Fallback copies are kept until they are 90 days old** (owner, 22 Dec). New setting `cache.keep_for` (default `90d`, at most `120d`), counted from when an answer was fetched. Each source now keeps an expired answer for 90 days minus its own lifetime, to stand in (marked STALE) when a fresh lookup fails, refuses or rests. It is still never used while the source answers.
