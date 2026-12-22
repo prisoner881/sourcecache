@@ -329,6 +329,16 @@ class CrtshDatabase:
                     await conn.close()
                 self._fallback("pooler full (max_client_conn), retried")
                 return _FULL
+            if isinstance(e, PgError) and "max_client_conn" in str(e):
+                # still full on the second try: the web API answers this one, but crt.sh being busy for
+                # everyone is not a fault here, so it does not count towards pausing the database
+                self.pool.refused(POOL_HOST, iface, 0.0, kind="pooler_full", retry_from="default",
+                                  detail=str(e), source="crtsh")
+                if conn is not None:
+                    await conn.close()
+                log.info("crt.sh database via %s: pooler still full; asking the web API", iface.name)
+                self._fallback("pooler full (max_client_conn), web API")
+                return None
             if conn is not None and fatal:
                 await conn.close()
             elif conn is not None:

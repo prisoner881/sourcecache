@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.13 — 2026-12-22
+
+- **A crt.sh pooler that stays full no longer pauses the database.** An ordinary crt.sh search that finds crt.sh's connection pooler full twice goes to the web API, as before, but this no longer counts as a database failure. On the night of 21–22 Dec, 63 such searches counted as failures. Three in a row paused the database for 10 minutes, and 82 more searches went to the web API with it. A full pooler means crt.sh is busy for everyone; the database is not broken. Patient searches (with their own row limit) still wait out a full pooler, as in 0.15.10.
+
 ## 0.15.12 — 2026-12-21
 
 - **Registrars' RDAP servers whose names lack "rdap" are a source.** CSC's `apis.cscglobal.com/dbs/rdap-api/v1/` and Alibaba's `whois.aliyun.com/rdap/` are named by registries' RDAP answers (SGNIC, Identity Digital, Radix, GMO, CNNIC), but no RDAP host pattern matched them, so sourcecache refused them and domainfinder asked them directly, uncached ("asked directly: apis.cscglobal.com, whois.aliyun.com"). With domainfinder's own cache gone, they are now source `rdap_registrar`: only their domain and entity paths (whois.aliyun.com also serves web pages), kept 3 days like other domain RDAP answers.

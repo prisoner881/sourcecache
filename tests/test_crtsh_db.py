@@ -373,6 +373,23 @@ def test_a_search_with_its_own_limit_waits_out_a_full_pooler_and_a_pause(tmp_pat
     run(t())
 
 
+def test_an_ordinary_search_takes_the_web_api_when_the_pooler_stays_full_without_pausing(tmp_path, upstream):
+    """Dec 21-22 night: 63 ordinary searches found the pooler full twice; each counted as a database
+    failure, so the database paused and 82 more searches went to the web API. Busy is not broken."""
+    pg = FakePg(mode="full:6")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            for q in ("a.example", "b.example", "c.example"):
+                r = await c.get(f"https://crt.sh/?q={q}&output=json")
+                assert r.status_code == 200 and r.headers.get("x-crtsh-route") != "database"
+            assert upstream.count() == 3 and app.service.crtsh._failures == 0 and app.service.crtsh.paused_until == 0
+            r = await c.get("https://crt.sh/?q=d.example&output=json")  # the pooler has room again
+            assert r.headers["x-crtsh-route"] == "database"
+
+    run(t())
+
+
 def test_a_large_search_crtsh_cancels_is_asked_again_at_the_web_apis_limit(tmp_path, upstream):
     """crt.sh cancels some 50,000-row searches (its statement timeout): the 10,000-row search, still from
     the database, is far lighter; marked as cut there."""
