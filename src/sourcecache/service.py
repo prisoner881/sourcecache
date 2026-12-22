@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl
 
 import dns.message
 
-from . import learn, keys, rdapbases, ttl as ttlmod, validate
+from . import fresh, learn, keys, rdapbases, ttl as ttlmod, validate
 from .config import Config, Source, keep_by_source, keep_expired
 from .dnszones import DnsZones
 from . import crtsh_db
@@ -85,7 +85,9 @@ async def learned(config: Config, store: Store, days: float = 14) -> dict[str, d
 
 
 def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """The request headers to send upstream: the client's, with a generic User-Agent replaced."""
+    """The request headers to send upstream: the client's, with a generic User-Agent replaced (and
+    sourcecache's own refresh header left out)."""
+    headers = [(k, v) for k, v in headers if k.lower() != fresh.HEADER.lower()]
     if source is None or not source.user_agent:
         return headers
     uas = [v for k, v in headers if k.lower() == "user-agent"]
@@ -142,6 +144,7 @@ class SourceMetrics:
     errors: int = 0
     database: int = 0  # misses answered from a source's database (crt.sh) instead of its web API
     stale: int = 0  # failed lookups answered with an expired answer
+    refreshed: int = 0  # unexpired answers fetched again because the tool asked for fresh data
 
     def as_dict(self) -> dict:
         saved = self.requests - self.upstream
@@ -149,7 +152,7 @@ class SourceMetrics:
             "requests": self.requests, "hits": self.hits, "misses": self.misses, "shared": self.shared,
             "bypass": self.bypass, "upstream": self.upstream, "stored": self.stored,
             "not_stored": dict(self.not_stored), "errors": self.errors, "database": self.database,
-            "stale": self.stale,
+            "stale": self.stale, "refreshed": self.refreshed,
             "upstream_saved": saved, "hit_ratio": round(self.hits / self.requests, 3) if self.requests else None,
         }
 
@@ -303,16 +306,23 @@ class CacheService:
     # -- HTTP --------------------------------------------------------------------------
     def _cache_key(self, source: Source, req: ClientRequest) -> bytes | None:
         """The cache key, or None when the request must not be cached."""
-        if keys.has_credentials(req.headers, req.query) or req.header("range"):
+        if (keys.has_credentials(req.headers, req.query, source.key_headers, source.key_params)
+                or req.header("range")):
             return None
-        norm = keys.normalize(req.scheme, req.host, req.port, req.path, req.query)
+        query = keys.strip_params(req.query, source.key_params)  # a paid source's key never in the key
+        norm = keys.normalize(req.scheme, req.host, req.port, req.path, query)
         if req.method == "GET":
             return keys.web_key(norm) if source.validate == "web" else keys.http_key(norm)
         if req.method == "POST" and source.cache_post:
             ctype = req.header("content-type")
             if ctype.split(";")[0].strip().lower() == "application/dns-message":
                 return keys.doh_post_key(norm, req.body)
-            return keys.post_key(norm, ctype, req.body)
+            body = req.body
+            if source.key_json:
+                body = keys.strip_json(body, source.key_json)
+                if body is None:  # the key may be in there: not cached
+                    return None
+            return keys.post_key(norm, ctype, body)
         return None
 
     async def handle(self, req: ClientRequest) -> Answer:
@@ -339,7 +349,9 @@ class CacheService:
                                             req.body, limits, self._rate_limit_check(source, req),
                                             source=source.name if source else None,
                                             not_found=source.negative_status if source else (),
-                                            stall=source.stall if source else None, **self._web_options(source))
+                                            stall=source.stall if source else None,
+                                            max_tries=source.max_tries if source else None,
+                                            **self._web_options(source))
             except UpstreamError as e:
                 mm.errors += 1
                 return _error(e)
@@ -351,6 +363,9 @@ class CacheService:
             entry = await self.store.get(key)
         except Exception:
             log.exception("cache read failed; fetching instead")
+            entry = None
+        if fresh.outdated(entry, fresh.from_headers(req.headers)):  # the tool asked for fresh data
+            mm.refreshed += 1
             entry = None
         if entry is not None:
             mm.hits += 1
@@ -475,6 +490,7 @@ class CacheService:
                                                       source=source.name if source else None,
                                                       not_found=source.negative_status if source else (),
                                                       stall=source.stall if source else None,
+                                                      max_tries=source.max_tries if source else None,
                                                       **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
@@ -571,7 +587,8 @@ class CacheService:
             mm.not_stored["TTL under 1s"] += 1
             return
         now = time.time()
-        norm = keys.normalize(req.scheme, req.host, req.port, req.path, req.query)
+        norm = keys.normalize(req.scheme, req.host, req.port, req.path,
+                              keys.strip_params(req.query, source.key_params))
         entry = Entry(key=key, source=source.name, host=r.host or req.host, request=f"{req.method} {norm}",
                       status=r.status, headers=r.headers, body=r.body, fetched_at=now,
                       expires_at=now + lifetime, negative=verdict.negative)

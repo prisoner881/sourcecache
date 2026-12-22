@@ -2,6 +2,21 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.17.0 — 2026-12-22
+
+- **Fresh data on request (owner, 22 Dec).** When a target organization has just changed (bought or sold, a new registrar), a tool can ask for every answer fresh, even unexpired ones.
+  - HTTP, on the source and web ports: `X-Source-Cache-Fresh-After: <run start>`, or the standard `Cache-Control: no-cache` / `max-age=<n>`.
+  - WHOIS: the same header on the CONNECT to port 43.
+  - DNS: EDNS option 65432 (Unix milliseconds).
+  - An answer stored before that time is fetched again and stored. Later repeats in the run, and other tools, get the new copy, so each answer is refreshed once per run.
+  - If the fresh fetch fails, the old copy is given, marked STALE. `/stats` counts `refreshed` per source.
+  - The tools still need a switch that sends it (for example `--fresh`).
+- **Paid APIs are cached with their keys stripped (owner, 22 Dec).** New sources `securitytrails`, `whoisxml`, `domaintools` and `viewdns`; `certspotter`'s optional key is stripped too. New source settings:
+  - `key_params`, `key_headers`, `key_json`: where a source's key travels. The key goes upstream but never into the cache key or the database, so one paid answer serves every tool for 7 days (then stands in like any other).
+  - `max_tries`: a key's quota is the key's, so a refusal is not tried again from other addresses.
+  - Error answers that come with HTTP 200 are not stored.
+  - Before, those hosts were "not a source" and domainfinder asked them directly, uncached since its own cache went off.
+
 ## 0.16.1 — 2026-12-22
 
 - **RDAP servers named by registries and by IANA are learned and served.** Registries' RDAP answers name the registrar's RDAP server in a `related` link. Thirteen of the 223 named this way fit no host pattern (`cart-before.porkbun.horse`, `www.webnames.ca`, `api.unstoppabledomains.com`, `www.above.com`, `whois.ename.com`, `whois.co.kr`, ...). Some ccTLD registries in IANA's RDAP bootstrap file (`keetmans.omadhina.co.na`, `whois.sr`, `whois.kyregistry.ky`) did not fit either. sourcecache refused them as "not a source", so domainfinder asked them directly, uncached and unshared.

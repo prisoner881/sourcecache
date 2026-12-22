@@ -407,3 +407,22 @@ def test_a_nameserver_that_refuses_is_asked_once_and_its_refusal_passed_on(tmp_p
             assert (await app.service.stats())["sources"]["dns_direct"]["not_stored"] == {"REFUSED": 1}
 
     run(t())
+
+
+def test_a_dns_question_can_ask_for_fresh_data(tmp_path, upstream):
+    import time
+    from sourcecache import fresh
+
+    async def t():
+        async with setup(tmp_path, upstream, lambda q, c, tcp: txt(q)) as (app, _, ask, zone, resolver):
+            for _ in range(2):
+                await ask("fresh.example.com")
+            assert len(resolver.asked) == 1
+            await asyncio.sleep(0.05)
+            opt = [fresh.dns_option(time.time())]
+            assert text(await ask("fresh.example.com", use_edns=0, options=opt)) == "from the resolver"
+            assert len(resolver.asked) == 2
+            await ask("fresh.example.com")
+            assert len(resolver.asked) == 2
+
+    run(t())

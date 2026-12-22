@@ -213,7 +213,8 @@ def test_min_ttl_config():
     assert c.min_ttl == 86400
     # kept their full time whatever the source states, as domainfinder does
     assert {s.name: s.min_ttl / 86400 for s in c.sources if s.min_ttl is not None} == {
-        "rdap_domain": 3, "rdap_registrar": 3, "gleif": 7, "sec": 7}
+        "rdap_domain": 3, "rdap_registrar": 3, "gleif": 7, "sec": 7,
+        "securitytrails": 7, "whoisxml": 7, "domaintools": 7, "viewdns": 7}  # paid: bought once a week
     assert all(s.min_ttl == s.ttl for s in c.sources if s.min_ttl is not None)
     assert c.whois_ttl == 7 * 86400
     c = config.parse({"cache": {"min_ttl": "0s"},
@@ -664,3 +665,39 @@ def test_rdap_servers_are_learned_from_registry_answers_and_the_bootstrap_file()
     again.load(b.dump())
     assert again.kind("keetmans.omadhina.co.na", "/domain/x.na") == REGISTRY and len(again) == 4
     assert b.learn(b"not json") == 0
+
+
+def test_a_paid_sources_key_is_stripped_from_the_cache_key():
+    from sourcecache import keys
+    assert keys.strip_params("ip=1.2.3.4&apikey=SECRET&output=json", ("apikey",)) == "ip=1.2.3.4&output=json"
+    assert keys.strip_params("q=x&timestamp=T&signature=S&api_username=u", ("api_username", "timestamp",
+                                                                            "signature")) == "q=x"
+    assert not keys.has_credentials([("APIKEY", "s")], "", key_headers=("apikey",))
+    assert keys.has_credentials([("Authorization", "Bearer s")], "", key_headers=("apikey",))  # another credential
+    assert keys.has_credentials([], "token=s", key_params=("apikey",))
+    a = keys.strip_json(b'{"apiKey": "ONE", "mode": "purchase", "searchType": "current"}', ("apiKey",))
+    b = keys.strip_json(b'{"searchType":"current","mode":"purchase","apiKey":"TWO"}', ("apiKey",))
+    assert a == b and b"apiKey" not in a
+    assert keys.strip_json(b"[1]", ("apiKey",)) is None and keys.strip_json(b"x", ("apiKey",)) is None
+
+
+def test_the_refresh_override_is_read_from_headers_and_dns():
+    import time
+    import dns.message
+    from sourcecache import fresh
+    now = time.time()
+    assert fresh.from_headers([("Accept", "x")]) is None
+    assert fresh.from_headers([("Cache-Control", "only-if-cached")]) is None
+    assert abs(fresh.from_headers([("Cache-Control", "no-cache")]) - now) < 5
+    assert abs(fresh.from_headers([("cache-control", "max-age=3600")]) - (now - 3600)) < 5
+    assert fresh.from_headers([(fresh.HEADER, "1766400000")]) == 1766400000.0
+    assert fresh.from_headers([(fresh.HEADER, "2026-12-22T18:00:00Z")]) == 1797962400.0
+    assert fresh.from_headers([(fresh.HEADER, "4102444800")]) <= time.time() + 1  # never in the future
+    assert fresh.from_headers([(fresh.HEADER, "soon")]) is None
+    q = dns.message.make_query("example.com", "A", use_edns=0, options=[fresh.dns_option(1766400000)])
+    assert fresh.from_dns(dns.message.from_wire(q.to_wire())) == 1766400000.0
+    assert fresh.from_dns(dns.message.make_query("example.com", "A")) is None
+    class E:
+        fetched_at = 100.0
+    assert fresh.outdated(E(), 200.0) and not fresh.outdated(E(), 50.0) and not fresh.outdated(E(), None)
+    assert not fresh.outdated(None, 200.0)

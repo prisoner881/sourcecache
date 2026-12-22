@@ -450,7 +450,8 @@ class OutboundPool:
                       limits: Limits, rate_limited=None, source: str | None = None,
                       not_found: tuple[int, ...] = (), stall: float | None = None, max_body: int | None = None,
                       connect_tries: int | None = None,
-                      timeout: tuple[float, float] | None = None) -> UpstreamResponse:
+                      timeout: tuple[float, float] | None = None,
+                      max_tries: int | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
@@ -475,7 +476,8 @@ class OutboundPool:
         resting_before = any(st.rest_until > now_m for st in self._by_host.get(host, ()))
         while True:
             refused_so_far = last_429 is not None or last_error is not None
-            give_up = refused_so_far and (len(tried) >= self.config.max_tries or bursts >= BURST_TRIES)
+            give_up = refused_so_far and (len(tried) >= (max_tries or self.config.max_tries)
+                                          or bursts >= BURST_TRIES)
             if not give_up:
                 try:
                     iface = await self.acquire(host, limits, tried)

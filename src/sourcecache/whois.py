@@ -26,7 +26,7 @@ import re
 import socket
 import time
 
-from . import httpio, keys, retry as retry_time
+from . import fresh, httpio, keys, retry as retry_time
 from .config import Config, WhoisListener
 from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
 from .service import CacheService
@@ -92,11 +92,12 @@ class WhoisServer:
     async def close(self) -> None:
         await httpio.stop_servers(self.servers)
 
-    async def converse(self, server: str, reader, writer) -> None:
-        """One WHOIS exchange with a client: its query, the reply (nothing when there is none)."""
+    async def converse(self, server: str, reader, writer, after: float | None = None) -> None:
+        """One WHOIS exchange with a client: its query, the reply (nothing when there is none).
+        ``after``: the tool asked for fresh data: an answer stored before then is asked again."""
         raw = await read_query(reader, self.config.whois_timeout)
         if raw.strip():
-            writer.write(await self.answer(server, raw))
+            writer.write(await self.answer(server, raw, after))
             await writer.drain()
 
     async def _client(self, li: WhoisListener, reader, writer) -> None:
@@ -113,7 +114,7 @@ class WhoisServer:
             except Exception:  # noqa: BLE001
                 pass
 
-    async def answer(self, server: str, raw: bytes) -> bytes:
+    async def answer(self, server: str, raw: bytes, after: float | None = None) -> bytes:
         query = raw.decode("utf-8", "replace")
         key = keys.whois_key(server, query)
         mm = self.service.m(SOURCE)
@@ -122,6 +123,9 @@ class WhoisServer:
             entry = await self.service.store.get(key)
         except Exception:
             log.exception("cache read failed; asking the server")
+            entry = None
+        if fresh.outdated(entry, after):
+            mm.refreshed += 1
             entry = None
         if entry is not None:
             mm.hits += 1

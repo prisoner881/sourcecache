@@ -111,10 +111,55 @@ sources:
     crtsh_database: true              # searches and certificates from crt.sh's PostgreSQL database first, web API as fallback
     limits: {concurrency: 2, interval: 1s}
 
-  - name: certspotter                 # dnschecker, hypermass (key optional; keyed requests are not cached)
+  - name: certspotter                 # dnschecker, hypermass (key optional: kept out of the cache key)
     hosts: [api.certspotter.com]
+    key_headers: [authorization]
     ttl: 1d
     validate: json_array
+    limits: {concurrency: 1, interval: 1s}
+
+  # ---------------------------------------------------------------- paid APIs (owner, 22 Dec)
+  # One paid answer serves every tool: the key goes upstream but never into the cache key or the
+  # database (key_params / key_headers / key_json). A key's quota is the key's, not an IP's: a refusal
+  # is not tried again from other addresses (max_tries: 1); the host rests instead.
+  - name: securitytrails              # domainfinder (APIKEY header)
+    hosts: [api.securitytrails.com]
+    ttl: 7d
+    min_ttl: 7d
+    validate: json
+    cache_post: true                  # POST /v1/domains/list: a search, keyed on its body
+    key_headers: [apikey]
+    reject_body: ['(?i)\A\s*\{\s*"message"\s*:']
+    max_tries: 1
+    limits: {concurrency: 1, interval: 1s}
+  - name: whoisxml                    # domainfinder (reverse WHOIS; apiKey in the JSON body)
+    hosts: [reverse-whois.whoisxmlapi.com]
+    ttl: 7d
+    min_ttl: 7d
+    validate: json
+    cache_post: true
+    key_json: [apiKey]
+    reject_body: ['(?i)"errormessage"', '(?i)\A\s*\{\s*"messages"\s*:']   # errors come with HTTP 200
+    max_tries: 1
+    limits: {concurrency: 1, interval: 1s}
+  - name: domaintools                 # domainfinder (Iris Investigate; signed query or X-Api-Key)
+    hosts: [api.domaintools.com]
+    ttl: 7d
+    min_ttl: 7d
+    validate: json
+    key_params: [api_username, api_key, timestamp, signature]
+    key_headers: [x-api-key]
+    reject_body: ['(?i)\A\s*\{\s*"error"\s*:']
+    max_tries: 1
+    limits: {concurrency: 1, interval: 1s}
+  - name: viewdns                     # domainfinder (reverse NS / reverse IP; apikey in the query)
+    hosts: [api.viewdns.info]
+    ttl: 7d
+    min_ttl: 7d
+    validate: json
+    key_params: [apikey]
+    reject_body: ['(?i)"error"\s*:']
+    max_tries: 1
     limits: {concurrency: 1, interval: 1s}
 
   # ---------------------------------------------------------------- registration data

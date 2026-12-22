@@ -35,7 +35,7 @@ import dns.rcode
 import dns.rdataclass
 import dns.rdatatype
 
-from . import httpio, keys, ttl as ttlmod
+from . import fresh, httpio, keys, ttl as ttlmod
 from .config import Config, DnsZone, Limits
 from .outbound import AllInterfacesResting, OutboundPool, UpstreamError
 from .store import Entry
@@ -115,6 +115,9 @@ class DnsZones:
         except Exception:
             log.exception("cache read failed; asking the zone's servers")
             entry = None
+        if fresh.outdated(entry, fresh.from_dns(query)):  # the tool asked for fresh data
+            mm.refreshed += 1
+            entry = None
         if entry is not None:
             mm.hits += 1
             body, age = entry.body, entry.age
@@ -169,6 +172,9 @@ class DnsZones:
             entry = await self.service.store.get(key)
         except Exception:
             log.exception("cache read failed; asking the resolver")
+            entry = None
+        if fresh.outdated(entry, fresh.from_dns(query)):  # the tool asked for fresh data
+            mm.refreshed += 1
             entry = None
         if entry is not None:
             mm.hits += 1
@@ -252,6 +258,9 @@ class DnsZones:
             entry = await self.service.store.get(key)
         except Exception:
             log.exception("cache read failed; asking the server")
+            entry = None
+        if fresh.outdated(entry, fresh.from_dns(query)):  # the tool asked for fresh data
+            mm.refreshed += 1
             entry = None
         if entry is not None:
             mm.hits += 1

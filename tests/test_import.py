@@ -55,7 +55,7 @@ def test_import_applies_sourcecache_rules(tmp_path):
          {"status": 302, "url": "", "text": "", "headers": {"location": "https://rdap.verisign.com/com/v1/domain/x.com"}}),
         ("GET https://crt.sh/?q=a.com&output=json", NOW - HOUR, resp(404, HTML404, "text/html")),  # HTML 404: refused
         ("GET https://crt.sh/?output=json&q=b.com", NOW - HOUR, resp(200, "[]")),
-        ("GET https://api.viewdns.info/reversens/?ns=x&apikey=SECRET", NOW - HOUR, resp(200, "{}")),  # not a source
+        ("GET https://api.unlisted.test/reversens/?ns=x&apikey=SECRET", NOW - HOUR, resp(200, "{}")),  # not a source
         ("GET https://api.gleif.org/api/v1/lei-records?api_key=SECRET", NOW - HOUR, resp(200, "{}")),
         ("GET https://api.gleif.org/api/v1/x", NOW - HOUR, resp(429, "slow down")),
         ("GET https://rdap.verisign.com/com/v1/domain/gone.com", NOW - 10 * 60, resp(404, "", "application/rdap+json")),

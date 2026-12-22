@@ -22,7 +22,7 @@ import re
 import ssl
 from urllib.parse import urlsplit
 
-from . import httpio
+from . import fresh, httpio
 from .certs import Authority
 from .config import Config
 from .service import CacheService, ClientRequest
@@ -129,7 +129,7 @@ class ProxyServer:
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
             try:
-                await self.whois.converse(host, reader, writer)
+                await self.whois.converse(host, reader, writer, fresh.from_headers(head.headers))
             except ValueError:  # not a WHOIS query
                 pass
             return

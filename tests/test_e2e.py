@@ -640,3 +640,80 @@ def test_a_registrars_rdap_server_named_by_a_registry_is_learned_and_kept(tmp_pa
             assert r.headers["x-source-cache"] == "HIT; source=rdap_registrar"
 
     run(t())
+
+
+def _paid_extra(upstream):
+    base = f"http://127.0.0.1:{upstream.port}"
+    names = ("crtsh", "rdap_domain", "doh", "sitedossier", "viewdns", "whoisxml")
+    return {"sources": [{"name": n, "limits": FAST, **({"crtsh_database": False} if n == "crtsh" else {})}
+                        for n in names],
+            "upstream_override": {h: base for h in ("crt.sh", "rdap.org", "api.viewdns.info",
+                                                    "reverse-whois.whoisxmlapi.com")}}
+
+
+def test_a_paid_answer_is_bought_once_and_its_key_never_stored(tmp_path, upstream):
+    """Owner, Dec 22: cache paid answers with the keys stripped, so every tool shares one paid answer."""
+    async def t():
+        async with running(tmp_path, upstream, extra=_paid_extra(upstream)) as (app, c, *_):
+            r1 = await c.get("https://api.viewdns.info/reverseip/?host=1.2.3.4&apikey=SECRET1&output=json")
+            r2 = await c.get("https://api.viewdns.info/reverseip/?output=json&apikey=SECRET2&host=1.2.3.4")
+            assert r1.headers["x-source-cache"] == "MISS; source=viewdns"
+            assert r2.headers["x-source-cache"] == "HIT; source=viewdns"
+            assert upstream.count("reverseip") == 1 and upstream.count("SECRET1") == 1  # the key went upstream
+            url = "https://reverse-whois.whoisxmlapi.com/api/v2"
+            q = {"searchType": "current", "mode": "purchase", "advancedSearchTerms": [{"term": "Acme"}]}
+            p1 = await c.post(url, json={**q, "apiKey": "SECRET3"})
+            p2 = await c.post(url, json={"apiKey": "SECRET4", **q})
+            assert p1.headers["x-source-cache"] == "MISS; source=whoisxml"
+            assert p2.headers["x-source-cache"] == "HIT; source=whoisxml" and upstream.count("/api/v2") == 1
+            rows = await sql(app, "SELECT request, headers, body FROM cache_entry")
+            assert rows and not any(b"SECRET" in (str(r[0]) + str(r[1])).encode() for r in rows)
+
+    run(t())
+
+
+def test_a_tool_can_ask_for_fresh_data(tmp_path, upstream):
+    """Owner, Dec 22: after an organization changes, a run asks for every answer fresh, once."""
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            url = "https://crt.sh/?q=fresh.example&output=json"
+            await c.get(url)
+            assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")
+            start = time.time()
+            await asyncio.sleep(0.05)
+            run_start = {"X-Source-Cache-Fresh-After": str(start + 0.01)}
+            r = await c.get(url, headers=run_start)
+            assert r.headers["x-source-cache"] == "MISS; source=crtsh" and upstream.count("fresh.example") == 2
+            r = await c.get(url, headers=run_start)  # later in the same run: the new copy
+            assert r.headers["x-source-cache"].startswith("HIT") and upstream.count("fresh.example") == 2
+            assert (await c.get(url)).headers["x-source-cache"].startswith("HIT")  # other tools: ordinary
+            r = await c.get(url, headers={"Cache-Control": "no-cache"})
+            assert r.headers["x-source-cache"].startswith("MISS") and upstream.count("fresh.example") == 3
+            assert not any("fresh-after" in h.lower() for e in upstream.log for h in e)  # not sent upstream
+            assert app.service.m("crtsh").refreshed == 2
+
+    run(t())
+
+
+def test_whois_through_the_proxy_can_be_asked_fresh(tmp_path, upstream, whois_upstream):
+    async def ask(port, q, extra_head=""):
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(f"CONNECT whois.other.test:43 HTTP/1.1\r\nHost: whois.other.test:43\r\n{extra_head}\r\n".encode())
+        assert (await r.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+        w.write(q.encode() + b"\r\n")
+        data = await r.read()
+        w.close()
+        return data
+
+    async def t():
+        extra = {"upstream_override": {"whois.other.test": f"127.0.0.1:{whois_upstream.server_address[1]}"},
+                 "whois": {"limits": FAST, "timeout": "5s"}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, ports, _):
+            for _ in range(2):
+                assert b"EXAMPLE.COM" in await ask(ports["proxy"], "example.com")
+            assert len(whois_upstream.log) == 1
+            now = f"X-Source-Cache-Fresh-After: {time.time()}\r\n"
+            assert b"EXAMPLE.COM" in await ask(ports["proxy"], "example.com", now)
+            assert len(whois_upstream.log) == 2
+
+    run(t())

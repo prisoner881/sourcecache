@@ -112,6 +112,12 @@ class Source:
     crtsh_database: bool = False  # crt.sh only: answer searches from its PostgreSQL database, web API as fallback
     stale_for: float | None = None  # an expired answer stands in for a failed lookup this long; None = cache.stale_for
     max_body: int | None = None  # larger answers are refused (502); None = cache.max_body
+    # Paid APIs: the caller's key goes upstream but never into the cache key or the database, so one paid
+    # answer serves every tool. The answer must not depend on whose key asked.
+    key_params: tuple[str, ...] = ()  # query parameters that carry the key (lower case)
+    key_headers: tuple[str, ...] = ()  # request headers that carry the key (lower case)
+    key_json: tuple[str, ...] = ()  # top-level fields of a JSON POST body that carry the key
+    max_tries: int | None = None  # interfaces one request may try after refusals; None = outbound.max_tries
 
     def limits_for(self, host: str) -> Limits:
         return self.host_limits.get(host, self.limits)
@@ -327,6 +333,10 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         crtsh_database=bool(raw.get("crtsh_database", False)),
         stale_for=None if raw.get("stale_for") is None else min(
             duration(raw["stale_for"], f"source {name}: stale_for"), MAX_STALE),
+        key_params=tuple(str(x).lower() for x in raw.get("key_params", []) or []),
+        key_headers=tuple(str(x).lower() for x in raw.get("key_headers", []) or []),
+        key_json=tuple(str(x) for x in raw.get("key_json", []) or []),
+        max_tries=None if raw.get("max_tries") is None else max(1, int(raw["max_tries"])),
     )
 
 

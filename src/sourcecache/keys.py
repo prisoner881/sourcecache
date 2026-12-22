@@ -17,10 +17,35 @@ CREDENTIAL_PARAMS = frozenset({
 })
 
 
-def has_credentials(headers: list[tuple[str, str]], query: str) -> bool:
-    if any(k.lower() in CREDENTIAL_HEADERS for k, _ in headers):
+def has_credentials(headers: list[tuple[str, str]], query: str,
+                    key_headers: tuple[str, ...] = (), key_params: tuple[str, ...] = ()) -> bool:
+    """Credentials other than a paid source's own key (``key_headers``, ``key_params``), which are
+    stripped from the cache key instead."""
+    if any(k.lower() in CREDENTIAL_HEADERS and k.lower() not in key_headers for k, _ in headers):
         return True
-    return any(k.lower() in CREDENTIAL_PARAMS for k, _ in parse_qsl(query, keep_blank_values=True))
+    return any(k.lower() in CREDENTIAL_PARAMS and k.lower() not in key_params
+               for k, _ in parse_qsl(query, keep_blank_values=True))
+
+
+def strip_params(query: str, names: tuple[str, ...]) -> str:
+    """The query without a paid source's key parameters (and signatures, timestamps)."""
+    if not names or not query:
+        return query
+    pairs = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k.lower() not in names]
+    return urlencode(pairs, quote_via=quote, safe="%/:")
+
+
+def strip_json(body: bytes, fields: tuple[str, ...]) -> bytes | None:
+    """A JSON POST body without its key fields, in a canonical form; None when it is not a JSON object."""
+    import json
+    try:
+        data = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return json.dumps({k: v for k, v in data.items() if k not in fields}, sort_keys=True,
+                      separators=(",", ":")).encode()
 
 
 def normalize(scheme: str, host: str, port: int | None, path: str, query: str) -> str:
