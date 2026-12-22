@@ -18,6 +18,12 @@ that row limit instead of the web API's 10,000 (domainfinder's database searches
 search is answered from the database only; when the database fails, the web API's answer (cut off at
 10,000) is given but not stored, marked ``X-Crtsh-Route: web``.
 
+A second extension splits a search too big for any row limit into windows the tool merges:
+``&not_after_from=<YYYY-MM-DD>`` / ``&not_after_to=<YYYY-MM-DD>`` (certificate expiry, from inclusive, to
+exclusive) and ``&id_from=<n>`` / ``&id_to=<n>`` (crt.sh certificate IDs, the same way). A windowed search
+is answered like one with its own row limit (database only; the web API's rows, filtered to the window,
+when the database fails, never stored).
+
 Anything else goes to the web API unchanged. Any database failure (cannot connect,
 connection limit, statement timeout) sends that request to the web API; three failures
 in a row turn the database off for a while. Connections go through the outbound
@@ -109,6 +115,69 @@ _DOMAIN_PATTERN = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9_.\-]+$")
 _HEXISH = re.compile(r"^[0-9A-Fa-f]{40}$|^[0-9A-Fa-f]{64}$")
 
 
+WINDOW_PARAMS = ("not_after_from", "not_after_to", "id_from", "id_to")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def window(query: str) -> dict[str, str] | None:
+    """The window a search asks for (sourcecache's extension): {} without one, None if one is malformed."""
+    found: dict[str, str] = {}
+    for k, v in parse_qsl(query, keep_blank_values=True):
+        if k not in WINDOW_PARAMS:
+            continue
+        if k in found:
+            return None
+        if k.startswith("id_"):
+            if not v.isdigit():
+                return None
+        else:
+            if not _DATE.match(v):
+                return None
+            try:
+                time.strptime(v, "%Y-%m-%d")
+            except ValueError:
+                return None
+        found[k] = v
+    return found
+
+
+def _window_sql(w: dict[str, str]) -> str:
+    """SQL conditions for a validated window (values are digits or dates, so safe to inline)."""
+    parts = []
+    if "not_after_from" in w:
+        parts.append(f"x509_notAfter(cai.CERTIFICATE) >= '{w['not_after_from']}'::timestamp")
+    if "not_after_to" in w:
+        parts.append(f"x509_notAfter(cai.CERTIFICATE) < '{w['not_after_to']}'::timestamp")
+    if "id_from" in w:
+        parts.append(f"cai.CERTIFICATE_ID >= {int(w['id_from'])}")
+    if "id_to" in w:
+        parts.append(f"cai.CERTIFICATE_ID < {int(w['id_to'])}")
+    return "".join(f"\n                      AND {p}" for p in parts)
+
+
+def in_window(row: dict, w: dict[str, str]) -> bool:
+    """Whether a web API row falls in the window (for the web fallback of a windowed search)."""
+    until = str(row.get("not_after") or "")
+    if "not_after_from" in w and until[:10] < w["not_after_from"]:
+        return False
+    if "not_after_to" in w and (not until or until[:10] >= w["not_after_to"]):
+        return False
+    try:
+        cid = int(row.get("id") or 0)
+    except (TypeError, ValueError):
+        return False
+    if "id_from" in w and cid < int(w["id_from"]):
+        return False
+    if "id_to" in w and cid >= int(w["id_to"]):
+        return False
+    return True
+
+
+def database_only(query: str) -> bool:
+    """A search the web API cannot answer in full: its own row limit or a window."""
+    return requested_limit(query) is not None or bool(window(query))
+
+
 def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     """(kind, sql, params) for a request the database can answer exactly; None otherwise."""
     if path not in ("", "/"):
@@ -123,7 +192,10 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     if len(kinds) != 1 or params.get("output") != "json":
         return None
     kind = kinds[0]
-    if set(params) - {kind, "output", "exclude", "deduplicate", "limit"}:
+    if set(params) - {kind, "output", "exclude", "deduplicate", "limit", *WINDOW_PARAMS}:
+        return None
+    win = window(query)
+    if win is None:
         return None
     limit = requested_limit(query)
     if "limit" in params and limit is None:
@@ -141,7 +213,8 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     if not value:
         return None
     dedup = "deduplicate" in params
-    sql = SEARCH_SQL.format(identity=_IDENTITY[kind], expiry=_EXPIRY if "exclude" in params else "",
+    sql = SEARCH_SQL.format(identity=_IDENTITY[kind] + _window_sql(win),
+                            expiry=_EXPIRY if "exclude" in params else "",
                             join=_DEDUP_JOIN if dedup else "", dedup=_DEDUP_WHERE if dedup else "",
                             limit=limit or WEB_LIMIT)
     return ("search", sql, [value])
@@ -161,8 +234,9 @@ def requested_limit(query: str) -> int | None:
 
 
 def without_limit(query: str) -> str:
-    """The same search for the web API, which has no ``limit``."""
-    return urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if k != "limit"])
+    """The same search for the web API, which has no ``limit`` and no window."""
+    return urlencode([(k, v) for k, v in parse_qsl(query, keep_blank_values=True)
+                      if k != "limit" and k not in WINDOW_PARAMS])
 
 
 def truncated(body: bytes, limit: int) -> bool:

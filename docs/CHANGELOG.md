@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.0 — 2026-12-22
+
+- **crt.sh searches can be split into windows.** The largest organisations (Verizon, Oracle, Adobe, JPMorgan Chase, Walmart) reach crt.sh's row limit even at 50,000 rows, and a search past its limit returns an arbitrary part, a different one each run. In domainfinder's b21 re-run that alone moved dozens of owned domains between runs. A search may now name a window: `&not_after_from=YYYY-MM-DD` / `&not_after_to=YYYY-MM-DD` (certificate expiry, from inclusive, to exclusive) and `&id_from=<n>` / `&id_to=<n>` (crt.sh certificate IDs, the same way). The window becomes part of the database search, so a tool can split a cut-off search into windows that each fit and merge them. A windowed search is answered like one with its own row limit (`&limit`, else 10,000): database only, cached as its own search. When the database cannot answer, the web API's rows filtered to the window are given (`X-Crtsh-Route: web (filtered to the window)`) and never stored. The web API never sees the window parameters. A malformed window value sends the request to the web API untranslated.
+
 ## 0.17.3 — 2026-12-22
 
 - **A tool that names itself without a contact gets the operator's contact added to its User-Agent.** structurefinder without `--contact` sends a bare `structurefinder/0.22.0`. Wikimedia's robot policy answers that with 403, so through the cache rotary.org went unresolved; a direct run happened to get through from the machine's own address. A tool's own User-Agent is still kept. When it holds no e-mail or web address, the configured `user_agent` (the operator's name and contact) is appended in parentheses, so the request identifies both the tool and who runs it. Generic User-Agents (curl, python-requests, ...) are still replaced by it, as before.

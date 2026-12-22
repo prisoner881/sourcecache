@@ -404,3 +404,46 @@ def test_a_large_search_crtsh_cancels_is_asked_again_at_the_web_apis_limit(tmp_p
             assert upstream.count() == 0
 
     run(t())
+
+
+# -- sourcecache's window extension (searches too big for any row limit, split by the tool) ------
+
+def test_a_search_may_ask_for_a_window():
+    _, sql, params = crtsh_db.translate(
+        "/", "O=Acme&output=json&limit=50000&not_after_from=2024-01-01&not_after_to=2025-01-01&id_from=10&id_to=99")
+    assert params == ["Acme"] and "LIMIT 50000" in sql
+    assert "x509_notAfter(cai.CERTIFICATE) >= '2024-01-01'::timestamp" in sql
+    assert "x509_notAfter(cai.CERTIFICATE) < '2025-01-01'::timestamp" in sql
+    assert "cai.CERTIFICATE_ID >= 10" in sql and "cai.CERTIFICATE_ID < 99" in sql
+    for bad in ("not_after_from=2024-13-01", "not_after_from=2024-1-1", "not_after_to=x",
+                "id_from=-1", "id_to=1e5", "id_from=1&id_from=2", "not_after_from=2024-01-01';--"):
+        assert crtsh_db.translate("/", f"O=Acme&output=json&{bad}") is None, bad
+    assert crtsh_db.database_only("O=Acme&output=json&id_from=5")
+    assert not crtsh_db.database_only("O=Acme&output=json")
+    assert crtsh_db.without_limit("O=Acme&output=json&limit=5&not_after_from=2024-01-01&id_to=9") == "O=Acme&output=json"
+    w = {"not_after_from": "2025-01-01", "not_after_to": "2026-01-01", "id_from": "100"}
+    rows = json.loads(API_JSON)  # ids 27209383802 (expires 2026-12-30) and 1234 (2025-04-02)
+    assert [crtsh_db.in_window(r, w) for r in rows] == [False, True]
+    assert [crtsh_db.in_window(r, {"id_from": "2000"}) for r in rows] == [True, False]
+
+
+def test_a_windowed_search_is_asked_of_the_database_and_the_web_answer_filtered(tmp_path, upstream):
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            url = "https://crt.sh/?O=Acme&output=json&limit=50000&not_after_from=2024-01-01&not_after_to=2025-01-01"
+            r = await c.get(url)
+            assert r.headers["x-crtsh-route"] == "database"
+            assert "'2024-01-01'::timestamp" in pg.queries[-1][0]
+            assert (await c.get(url)).headers["x-source-cache"] == "HIT; source=crtsh"
+            # another window is another search; with the database down, the web API's rows, filtered, not stored
+            pg.mode = "error"
+            other = "https://crt.sh/?O=Acme&output=json&not_after_from=2025-01-01"
+            r = await c.get(other)
+            assert r.headers["x-crtsh-route"] == "web (filtered to the window)" and json.loads(r.content) == []
+            assert upstream.count("not_after") == 0  # the web API never sees the window
+            await c.get(other)
+            assert upstream.count("O=Acme") == 2
+
+    run(t())

@@ -458,6 +458,9 @@ class CacheService:
         if source.crtsh_database and req.method == "GET":
             sql = crtsh_translate(req.path, req.query)
             limit = crtsh_db.requested_limit(req.query) if sql is not None else None
+            windowed = sql is not None and bool(crtsh_db.window(req.query))
+            if windowed and limit is None:
+                limit = crtsh_db.WEB_LIMIT  # a window without its own limit: the web API's 10,000 rows
             if sql is not None:
                 try:
                     db = await self.crtsh.fetch(*sql, timeout=crtsh_db.LIMIT_QUERY_TIMEOUT if limit
@@ -514,6 +517,7 @@ class CacheService:
         10,000 rows, so it is never stored under that search. An earlier database answer beats it, with the
         certificates the web API adds (domainfinder's rule)."""
         url = req.url.split("?", 1)[0] + "?" + crtsh_db.without_limit(req.query)
+        win = crtsh_db.window(req.query) or {}
         earlier = await self._earlier(source, key)
         try:
             r = await self.pool.request("GET", url, upstream_headers(source, req.headers), None, limits,
@@ -528,13 +532,20 @@ class CacheService:
         if earlier is not None:
             rows = json.loads(earlier.body)
             ids = {row.get("id") for row in rows}
-            added = [row for row in json.loads(r.body) if row.get("id") not in ids] if web_ok else []
+            added = [row for row in json.loads(r.body) if row.get("id") not in ids
+                     and crtsh_db.in_window(row, win)] if web_ok else []
             body = json.dumps(rows + added, separators=(",", ":"), ensure_ascii=False).encode()
             self.m(source.name).stale += 1
             return _Fetched(200, "OK", [("Content-Type", "application/json"), ("Age", str(int(earlier.age))),
                                         ("X-Crtsh-Route", "database (earlier answer)" + (" + web" if added else ""))],
                             body)
-        return _Fetched(r.status, r.reason, r.headers + ([("X-Crtsh-Route", "web")] if web_ok else []), r.body)
+        body = r.body
+        if web_ok and win:
+            body = json.dumps([row for row in json.loads(r.body) if crtsh_db.in_window(row, win)],
+                              separators=(",", ":"), ensure_ascii=False).encode()
+            return _Fetched(r.status, r.reason, [(k, v) for k, v in r.headers if k.lower() != "content-length"]
+                            + [("X-Crtsh-Route", "web (filtered to the window)")], body)
+        return _Fetched(r.status, r.reason, r.headers + ([("X-Crtsh-Route", "web")] if web_ok else []), body)
 
     async def _own_dns_zone(self, req: ClientRequest) -> UpstreamResponse | None:
         """A DNS-over-HTTPS question (RFC 8484) below one of ``dns.zones``: answered from the zone's own
