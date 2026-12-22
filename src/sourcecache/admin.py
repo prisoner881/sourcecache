@@ -107,11 +107,31 @@ class AdminServer:
                           for st in snap.statistics("lineno")[:25]]
         return out
 
+    def _discover(self) -> dict:
+        """What a tool needs to use sourcecache with no settings of its own: where its ports are, the
+        CA certificate to trust, and how to ask for fresh data (see fresh.py)."""
+        from . import __version__, fresh
+
+        def url(hp):
+            return f"http://{hp[0]}:{hp[1]}" if hp else None
+        c = self.config
+        return {
+            "version": __version__,
+            "proxy": url(c.proxy_listen),
+            "web": url(c.web_listen),
+            "dns": [f"{h}:{p}" for h, p in c.dns_listeners],
+            "ca_pem": self.ca.cert_pem.decode() if isinstance(self.ca.cert_pem, bytes) else self.ca.cert_pem,
+            "fresh": {"header": fresh.HEADER, "dns_option": fresh.DNS_OPTION, "dns_option_unit": "ms"},
+        }
+
     async def _route(self, head: httpio.RequestHead, writer) -> None:
         parts = urlsplit(head.target)
         path, q = parts.path, {k: v[-1] for k, v in parse_qs(parts.query).items()}
         if path == "/healthz":
             return await httpio.simple(writer, 200, "ok\n")
+        if path == "/discover" and head.method == "GET":  # no token: nothing secret, and tools need it first
+            body = json.dumps(self._discover(), indent=2) + "\n"
+            return await httpio.simple(writer, 200, body, ctype="application/json")
         if not self._authorized(head):
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])
         if path == "/stats" and head.method == "GET":

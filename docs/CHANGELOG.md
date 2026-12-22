@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.17.1 — 2026-12-22
+
+- **`/discover` on the admin port, without a token.** It returns the proxy, web and DNS addresses, the CA certificate and how to ask for fresh data. The tools use sourcecache by default (owner, 22 Dec): at start-up they ask `/discover`, use the cache when it answers and go direct when it does not, with no settings of their own. Nothing in it is secret: local addresses and a public certificate.
+
 ## 0.17.0 — 2026-12-22
 
 - **Fresh data on request (owner, 22 Dec).** When a target organization has just changed (bought or sold, a new registrar), a tool can ask for every answer fresh, even unexpired ones.

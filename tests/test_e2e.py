@@ -559,6 +559,10 @@ def test_admin_endpoint(tmp_path, upstream):
             a = httpx.AsyncClient(base_url=f"http://127.0.0.1:{ports['admin']}")
             assert (await a.get("/healthz")).text == "ok\n"
             assert (await a.get("/stats")).status_code == 401
+            d = (await a.get("/discover")).json()  # no token: tools find the cache with no settings
+            assert d["proxy"] == f"http://127.0.0.1:{ports['proxy']}" and d["web"] == f"http://127.0.0.1:{ports['web']}"
+            assert d["ca_pem"].startswith("-----BEGIN CERTIFICATE") and "PRIVATE" not in d["ca_pem"]
+            assert d["fresh"] == {"header": "X-Source-Cache-Fresh-After", "dns_option": 65432, "dns_option_unit": "ms"}
             h = {"Authorization": "Bearer tok"}
             stats = (await a.get("/stats", headers=h)).json()
             assert stats["sources"]["crtsh"]["stored_entries"] == 1

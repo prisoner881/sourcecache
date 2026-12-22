@@ -209,6 +209,8 @@ crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts 
 | `POST /purge?source=…` / `host=…` / `key=<hex>` / `all=1` | Delete cached answers |
 | `POST /prune` | Delete expired answers now |
 
+`GET /discover` needs no token: the proxy, web and DNS addresses, the CA certificate (`ca_pem`) and the refresh header and DNS option. Tools ask it at start-up to use sourcecache with no settings of their own.
+
 With `admin.token` set, send `Authorization: Bearer <token>`.
 
 ## Commands
