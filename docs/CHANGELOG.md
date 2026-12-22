@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.17.3 — 2026-12-22
+
+- **A tool that names itself without a contact gets the operator's contact added to its User-Agent.** structurefinder without `--contact` sends a bare `structurefinder/0.22.0`. Wikimedia's robot policy answers that with 403, so through the cache rotary.org went unresolved; a direct run happened to get through from the machine's own address. A tool's own User-Agent is still kept. When it holds no e-mail or web address, the configured `user_agent` (the operator's name and contact) is appended in parentheses, so the request identifies both the tool and who runs it. Generic User-Agents (curl, python-requests, ...) are still replaced by it, as before.
+
 ## 0.17.2 — 2026-12-22
 
 - **A DNS blocklist's refusal is relayed but not kept.** Blocklists answer 127.0.0.1 (URIBL, SURBL) or an address in 127.255.255.0/24 (Spamhaus, Sender Score) when they refuse a resolver: one they block, or one over its free volume. That answer belongs to that moment. The DNS listener kept it for its TTL, and URIBL's refusal of its own test entry made a later mailchecker run drop URIBL as "refusing this resolver" for 35 minutes. RFC 5782 says 127.0.0.1 is never a listing, so such answers are now passed on without being stored (`not_stored`: "a blocklist's refusal code"). Real listings are kept as before.

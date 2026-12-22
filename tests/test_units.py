@@ -173,6 +173,9 @@ def test_user_agent_replaces_only_generic_ones():
     assert ua([("user-agent", "curl/8.18.0"), ("Accept", "*/*")]) == ["Acme ops@example.com"]
     assert ua([("User-Agent", "python-requests/2.32")]) == ["Acme ops@example.com"]
     assert ua([("User-Agent", "domainfinder me@example.org")]) == ["domainfinder me@example.org"]
+    # a tool that names itself without a contact (Wikidata's robot policy answers 403): the operator's is added
+    assert ua([("User-Agent", "structurefinder/0.22.0")]) == ["structurefinder/0.22.0 (Acme ops@example.com)"]
+    assert ua([("User-Agent", "x/1 (+https://example.org/bot)")]) == ["x/1 (+https://example.org/bot)"]
     plain = config.Source(name="x", hosts=["x"])
     assert upstream_headers(plain, [("User-Agent", "curl/8")]) == [("User-Agent", "curl/8")]
     assert upstream_headers(None, []) == []

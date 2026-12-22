@@ -37,6 +37,7 @@ HEADER = "X-Source-Cache"
 
 # Library and command-line defaults that identify no one. Sources such as SEC and
 # Wikidata refuse them, so a source's ``user_agent`` replaces them (and a missing one).
+CONTACT = re.compile(r"@|https?://|\bwww\.", re.IGNORECASE)  # an e-mail address or a web address
 GENERIC_UA = re.compile(
     r"^(curl|wget|python-httpx|httpx|python-requests|python-urllib|aiohttp|go-http-client|okhttp|java"
     r"|libwww-perl|node-fetch|undici|axios|node)\b", re.IGNORECASE)
@@ -92,7 +93,13 @@ def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> l
         return headers
     uas = [v for k, v in headers if k.lower() == "user-agent"]
     if uas and any(v.strip() and not GENERIC_UA.match(v.strip()) for v in uas):
-        return headers  # the tool identifies itself: keep it
+        own = next(v.strip() for v in uas if v.strip() and not GENERIC_UA.match(v.strip()))
+        if CONTACT.search(own):
+            return headers  # the tool identifies itself and how to reach its operator: keep it
+        # the tool names itself but gives no contact (structurefinder without --contact): Wikimedia's robot
+        # policy and SEC refuse that, so the operator's contact from the configuration goes with it
+        return [(k, v) for k, v in headers if k.lower() != "user-agent"] + [
+            ("User-Agent", f"{own} ({source.user_agent})")]
     return [(k, v) for k, v in headers if k.lower() != "user-agent"] + [("User-Agent", source.user_agent)]
 
 
