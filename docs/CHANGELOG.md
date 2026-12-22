@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.15.12 — 2026-12-21
+
+- **Registrars' RDAP servers whose names lack "rdap" are a source.** CSC's `apis.cscglobal.com/dbs/rdap-api/v1/` and Alibaba's `whois.aliyun.com/rdap/` are named by registries' RDAP answers (SGNIC, Identity Digital, Radix, GMO, CNNIC), but no RDAP host pattern matched them, so sourcecache refused them and domainfinder asked them directly, uncached ("asked directly: apis.cscglobal.com, whois.aliyun.com"). With domainfinder's own cache gone, they are now source `rdap_registrar`: only their domain and entity paths (whois.aliyun.com also serves web pages), kept 3 days like other domain RDAP answers.
+
 ## 0.15.11 — 2026-12-20
 
 - **A large crt.sh search that crt.sh cancels is asked again at 10,000 rows, from the database.** crt.sh's own statement timeout cancelled 13 of domainfinder's 50,000-row searches in the first hour of re-run b19. The same search with the web API's row limit is far lighter, and its rows still come from the database (the web API often fails outright for large organisations). It is marked `X-Crtsh-Route: database (limit 10000)` and `X-Crtsh-Limit: 10000`, so the tool knows the answer is cut at 10,000; earlier cut-off answers are merged as usual.

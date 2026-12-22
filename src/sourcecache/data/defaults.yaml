@@ -146,6 +146,18 @@ sources:
     host_limits:
       rdap.org: {concurrency: 2, interval: 500ms}
 
+  - name: rdap_registrar              # domainfinder: registrars' RDAP servers whose names lack 'rdap'
+    # Named by registries' RDAP answers (rdap.sgnic.sg, Identity Digital, Radix, GMO, CNNIC's
+    # grs-whois.hichina.com). Only their RDAP paths: whois.aliyun.com also serves web pages.
+    hosts: [apis.cscglobal.com, whois.aliyun.com]
+    paths: ['/dbs/rdap-api/v1/domain/*', '/dbs/rdap-api/v1/entity/*', '/rdap/domain/*', '/rdap/entity/*']
+    ttl: 3d
+    min_ttl: 3d
+    stall: 8s
+    negative_ttl: 1h
+    validate: rdap
+    limits: {concurrency: 2, interval: 300ms}
+
   - name: gleif                       # structurefinder, domainfinder, hypermass
     hosts: [api.gleif.org]
     ttl: 7d

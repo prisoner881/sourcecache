@@ -213,7 +213,7 @@ def test_min_ttl_config():
     assert c.min_ttl == 86400
     # kept their full time whatever the source states, as domainfinder does
     assert {s.name: s.min_ttl / 86400 for s in c.sources if s.min_ttl is not None} == {
-        "rdap_domain": 3, "gleif": 7, "sec": 7}
+        "rdap_domain": 3, "rdap_registrar": 3, "gleif": 7, "sec": 7}
     assert all(s.min_ttl == s.ttl for s in c.sources if s.min_ttl is not None)
     assert c.whois_ttl == 7 * 86400
     c = config.parse({"cache": {"min_ttl": "0s"},
@@ -599,3 +599,14 @@ def test_a_url_httpx_will_not_send_and_a_tls_failure_are_errors_not_crashes(monk
             await pool.close()
 
     asyncio.run(t())
+
+
+def test_registrar_rdap_servers_without_rdap_in_their_names():
+    """CSC's and Alibaba's registrar RDAP servers are named by registries' RDAP answers; only their RDAP
+    paths are a source (whois.aliyun.com also serves ordinary web pages)."""
+    from sourcecache.config import load
+    c = load(None)
+    assert c.source_for("apis.cscglobal.com", "/dbs/rdap-api/v1/domain/EXAMPLE.COM").name == "rdap_registrar"
+    assert c.source_for("whois.aliyun.com", "/rdap/domain/example.cn").name == "rdap_registrar"
+    assert c.source_for("whois.aliyun.com", "/whois/domain/example.cn") is None
+    assert c.source_for("rdap.cscglobal.com", "/dbs/rdap-api/v1/domain/EXAMPLE.COM").name == "rdap_domain"
