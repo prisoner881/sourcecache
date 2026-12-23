@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.3 — 2026-12-23
+
+- **A connection crt.sh's database does not accept is tried again from another interface.** On the afternoon of 23 December a busy crt.sh:5432 dropped about one connection attempt in ten, from no address in particular (its web port and other hosts were fine). Each drop cost 15 seconds and counted as a failure, and three in a row paused the database for 10 minutes: 75 searches went to the web API in two hours. An attempt now ends after 8 seconds and is repeated elsewhere (once; twice for a search with its own limit or window). Only a search that fails on all of them counts as a failure.
+
 ## 0.18.2 — 2026-12-23
 
 - **A retry time written like `22h18m2s` is understood.** GoDaddy's and Brandsight's WHOIS servers refuse with "Rate limit exceeded. Try again after: 22h18m2s." The reader wanted a space before the number, not a colon, and a single unit, so the stated time was missed and each address asked again after the default 60 seconds: hundreds of refusals a day against a limit that had said when it would end. Durations with a colon, and with hours, minutes and seconds together, are now read, and the address rests for the stated time (at most a day, as before).

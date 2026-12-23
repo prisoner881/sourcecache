@@ -54,7 +54,9 @@ LIMIT_QUERY_TIMEOUT = 240.0  # a search with its own row limit; domainfinder wai
 FULL_RETRY_PAUSES = (3.0, 6.0, 12.0, 20.0)  # a patient search waits this long between tries when the pooler is full
 WEB_LIMIT = 10_000  # the web API's row limit
 MAX_LIMIT = 100_000
-CONNECT_TIMEOUT = 15.0
+CONNECT_TIMEOUT = 15.0  # until the server greets us
+TCP_TIMEOUT = 8.0  # until it accepts the connection: long enough for the third SYN (1 s, then 3 s, then 7 s)
+CONNECT_TRIES = 3  # interfaces a patient search tries when a connection is not accepted (an ordinary one: 2)
 FAILURES_BEFORE_PAUSE = 3
 PAUSE = 600.0
 MAX_IDLE = 30.0  # crt.sh drops idle guest connections; an older one is closed, not reused
@@ -347,7 +349,7 @@ class CrtshDatabase:
             if not conn.broken and time.monotonic() - since < MAX_IDLE:
                 return conn, True
             await conn.close()
-        reader, writer = await self.pool.open_tcp(iface, HOST, PORT, CONNECT_TIMEOUT)
+        reader, writer = await self.pool.open_tcp(iface, HOST, PORT, TCP_TIMEOUT)
         try:
             return await PgConnection.start(reader, writer, USER, DBNAME, timeout=CONNECT_TIMEOUT), False
         except BaseException:
@@ -425,6 +427,12 @@ class CrtshDatabase:
                 log.info("crt.sh database via %s: pooler still full; asking the web API", iface.name)
                 self._fallback("pooler full (max_client_conn), web API")
                 return None
+            if isinstance(e, UpstreamError) and len(tried) < (CONNECT_TRIES if patient else 2):
+                # a busy crt.sh drops some connection attempts and accepts the next: try once more, elsewhere
+                self.pool.refused(POOL_HOST, iface, 0.0, kind="connect_error", retry_from="default",
+                                  detail=what, source="crtsh")
+                self._fallback("cannot connect, retried")
+                return _FULL
             if conn is not None and fatal:
                 await conn.close()
             elif conn is not None:

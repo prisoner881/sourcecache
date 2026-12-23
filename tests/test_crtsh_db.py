@@ -8,6 +8,7 @@ import threading
 import httpx
 import pytest
 
+from sourcecache.outbound import UpstreamError
 from sourcecache import crtsh_db
 
 from .conftest import free_port
@@ -239,6 +240,29 @@ def test_unreachable_database_pauses_after_three_failures(tmp_path, upstream):
             st = (await app.service.stats())["crtsh_database"]
             assert st["answered"] == 0 and st["paused_for"] > 0
             assert upstream.count() == 5
+
+    run(t())
+
+
+def test_a_dropped_connection_attempt_is_tried_again_elsewhere(tmp_path, upstream, monkeypatch):
+    """Dec 23: a busy crt.sh:5432 dropped 40 connection attempts in an hour, never from one address in
+    particular; three in a row paused the database and 75 searches went to the web API."""
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            real, dropped = app.pool.open_tcp, []
+
+            async def drop_first(iface, host, port, timeout):
+                if not dropped:
+                    dropped.append(iface.name)
+                    raise UpstreamError(f"{host}:{port}: cannot connect ()")
+                return await real(iface, host, port, timeout)
+
+            monkeypatch.setattr(app.pool, "open_tcp", drop_first)
+            r = await c.get("https://crt.sh/?q=example.com&output=json")
+            assert dropped and r.headers["x-crtsh-route"] == "database"
+            assert upstream.count() == 0 and app.service.crtsh._failures == 0
 
     run(t())
 
