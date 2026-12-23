@@ -412,8 +412,8 @@ def test_a_search_may_ask_for_a_window():
     _, sql, params = crtsh_db.translate(
         "/", "O=Acme&output=json&limit=50000&not_after_from=2024-01-01&not_after_to=2025-01-01&id_from=10&id_to=99")
     assert params == ["Acme"] and "LIMIT 50000" in sql
-    assert "x509_notAfter(cai.CERTIFICATE) >= '2024-01-01'::timestamp" in sql
-    assert "x509_notAfter(cai.CERTIFICATE) < '2025-01-01'::timestamp" in sql
+    assert "coalesce(x509_notAfter(cai.CERTIFICATE), 'infinity'::timestamp) >= '2024-01-01'::timestamp" in sql
+    assert "coalesce(x509_notAfter(cai.CERTIFICATE), 'infinity'::timestamp) < '2025-01-01'::timestamp" in sql
     assert "cai.CERTIFICATE_ID >= 10" in sql and "cai.CERTIFICATE_ID < 99" in sql
     for bad in ("not_after_from=2024-13-01", "not_after_from=2024-1-1", "not_after_to=x",
                 "id_from=-1", "id_to=1e5", "id_from=1&id_from=2", "not_after_from=2024-01-01';--"):
@@ -445,5 +445,23 @@ def test_a_windowed_search_is_asked_of_the_database_and_the_web_answer_filtered(
             assert upstream.count("not_after") == 0  # the web API never sees the window
             await c.get(other)
             assert upstream.count("O=Acme") == 2
+
+    run(t())
+
+
+def test_a_window_on_the_json_address_and_a_malformed_window_are_never_stored_unfiltered(tmp_path, upstream):
+    """crt.sh ignores the window, so /json?...&not_after_from= stored every year's rows as that window's."""
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            r = await c.get("https://crt.sh/json?O=Acme&not_after_from=2024-01-01&not_after_to=2025-01-01")
+            assert r.headers["x-crtsh-route"] == "database"
+            assert "'2024-01-01'::timestamp" in pg.queries[-1][0]
+            bad = "https://crt.sh/?O=Acme&output=json&not_after_from=2025-1-1"
+            for n in (1, 2):
+                assert (await c.get(bad)).headers["x-crtsh-route"] == "web"
+                assert upstream.count("O=Acme") == n  # asked again: not stored
+            assert upstream.count("not_after") == 0
 
     run(t())

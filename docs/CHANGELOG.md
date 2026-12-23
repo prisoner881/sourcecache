@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.1 — 2026-12-23
+
+- **crt.sh windows by expiry date read only their own part of the database.** crt.sh's certificate table is partitioned by `coalesce(x509_notAfter(CERTIFICATE), 'infinity')`. The windows used plain `x509_notAfter()`, so every window read all 27 partitions and a large organisation's windows ran into crt.sh's 1-minute statement limit. They now use the partition expression.
+- **A window on `crt.sh/json` is honoured.** `/json?O=…&not_after_from=…` went to the web API, which ignores the window, and the unfiltered rows were stored as that window's answer. It is now the same search as `/?…&output=json`. A malformed limit or window is no longer sent to crt.sh, and its answer is not stored.
+
 ## 0.18.0 — 2026-12-22
 
 - **crt.sh searches can be split into windows.** The largest organisations (Verizon, Oracle, Adobe, JPMorgan Chase, Walmart) reach crt.sh's row limit even at 50,000 rows, and a search past its limit returns an arbitrary part, a different one each run. In domainfinder's b21 re-run that alone moved dozens of owned domains between runs. A search may now name a window: `&not_after_from=YYYY-MM-DD` / `&not_after_to=YYYY-MM-DD` (certificate expiry, from inclusive, to exclusive) and `&id_from=<n>` / `&id_to=<n>` (crt.sh certificate IDs, the same way). The window becomes part of the database search, so a tool can split a cut-off search into windows that each fit and merge them. A windowed search is answered like one with its own row limit (`&limit`, else 10,000): database only, cached as its own search. When the database cannot answer, the web API's rows filtered to the window are given (`X-Crtsh-Route: web (filtered to the window)`) and never stored. The web API never sees the window parameters. A malformed window value sends the request to the web API untranslated.

@@ -493,7 +493,8 @@ class CacheService:
                                                              current_only="exclude=expired" in req.query)
                     await self._maybe_store(source, key, req, db)
                     return _Fetched(db.status, db.reason, db.headers, db.body)
-            if limit is not None:
+            if limit is not None or crtsh_db.extended(req.path, req.query):
+                # also a malformed limit or window: crt.sh would ignore it, so its answer is not that search's
                 return await self._crtsh_web_for_limit(source, key, req, limits)
         r: UpstreamResponse = await self.pool.request(req.method, req.url, upstream_headers(source, req.headers),
                                                       req.body, limits, self._rate_limit_check(source, req),

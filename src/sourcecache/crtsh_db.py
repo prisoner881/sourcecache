@@ -142,12 +142,15 @@ def window(query: str) -> dict[str, str] | None:
 
 
 def _window_sql(w: dict[str, str]) -> str:
-    """SQL conditions for a validated window (values are digits or dates, so safe to inline)."""
+    """SQL conditions for a validated window (values are digits or dates, so safe to inline).
+    The expiry is written exactly as crt.sh's certificate table is partitioned (by expiry date), so the
+    database reads only the window's partitions; plain x509_notAfter() made it read all of them."""
+    expiry = "coalesce(x509_notAfter(cai.CERTIFICATE), 'infinity'::timestamp)"
     parts = []
     if "not_after_from" in w:
-        parts.append(f"x509_notAfter(cai.CERTIFICATE) >= '{w['not_after_from']}'::timestamp")
+        parts.append(f"{expiry} >= '{w['not_after_from']}'::timestamp")
     if "not_after_to" in w:
-        parts.append(f"x509_notAfter(cai.CERTIFICATE) < '{w['not_after_to']}'::timestamp")
+        parts.append(f"{expiry} < '{w['not_after_to']}'::timestamp")
     if "id_from" in w:
         parts.append(f"cai.CERTIFICATE_ID >= {int(w['id_from'])}")
     if "id_to" in w:
@@ -173,6 +176,13 @@ def in_window(row: dict, w: dict[str, str]) -> bool:
     return True
 
 
+def extended(path: str, query: str) -> bool:
+    """Whether a JSON search uses sourcecache's own parameters, which crt.sh does not know, well-formed or not."""
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return ((path == "/json" or ("output", "json") in pairs)
+            and any(k == "limit" or k in WINDOW_PARAMS for k, _ in pairs))
+
+
 def database_only(query: str) -> bool:
     """A search the web API cannot answer in full: its own row limit or a window."""
     return requested_limit(query) is not None or bool(window(query))
@@ -180,11 +190,13 @@ def database_only(query: str) -> bool:
 
 def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     """(kind, sql, params) for a request the database can answer exactly; None otherwise."""
-    if path not in ("", "/"):
-        return None
     pairs = parse_qsl(query, keep_blank_values=True)
     params = dict(pairs)
-    if len(params) != len(pairs):
+    if path == "/json" and extended(path, query):
+        params.setdefault("output", "json")  # crt.sh's other address for the same JSON search
+    elif path not in ("", "/"):
+        return None
+    if len({k for k, _ in pairs}) != len(pairs):
         return None  # a repeated parameter
     if set(params) == {"d"}:
         return ("cert", CERT_SQL, [params["d"]]) if params["d"].isdigit() else None
