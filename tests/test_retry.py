@@ -23,6 +23,10 @@ NOW = 1_800_000_000.0
     ({}, b"Rate limit reached. Please try again in 2 minutes.", 120, "body (text)"),
     ({}, b"Too many queries; retry after 30 seconds", 30, "body (text)"),
     ({}, b"Quota exceeded, resets in 1 hour", 3600, "body (text)"),
+    ({}, b"Rate limit exceeded. Try again after: 22h18m2s.", 80282, "body (text)"),  # whois.godaddy.com
+    ({}, b"Rate limit exceeded. Try again after: 51s.", 51, "body (text)"),
+    ({}, b"Please wait: retry in 1 hour, 5 minutes and 10 seconds", 3910, "body (text)"),
+    ({}, b"Try again in 2 minutes. 5 seconds is too soon", 120, "body (text)"),
     ({}, b"Blocked. Try again at 2027-01-15T08:00:00Z", None, "body (text)"),
     ({}, b"API count exceeded - Increase Quota with Membership", None, ""),
     ({}, b"", None, ""),

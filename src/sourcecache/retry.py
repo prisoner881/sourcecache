@@ -2,7 +2,7 @@
 
 Sources say it in many ways: Retry-After (seconds or an HTTP date), X-RateLimit-Reset /
 RateLimit-Reset (seconds, or a Unix time), JSON fields (retry_after, reset_at, ...), or
-plain text ("try again in 15 minutes", "retry after 2026-12-10 14:00 UTC"). ``stated``
+plain text ("try again in 15 minutes", "Try again after: 22h18m2s", "retry after 2026-12-10 14:00 UTC"). ``stated``
 returns (seconds from now, where it was found), or (None, "") when nothing is stated.
 """
 
@@ -19,8 +19,11 @@ MAX_WAIT = 24 * 3600.0  # nothing is believed beyond a day (daily quotas reset w
 _UNITS = {"s": 1, "sec": 1, "second": 1, "seconds": 1, "secs": 1,
           "m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60,
           "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600}
-_IN = re.compile(r"(?i)(?:try again|retry|wait|available again|resets?)\s+(?:in|after)\s+"
-                 r"(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b")
+# one part of a duration: "15 minutes", or "22h" of "22h18m2s" (so a digit may follow the unit, a letter may not)
+_PART = r"(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?![a-z])"
+_DURATION = re.compile("(?i)" + _PART)
+_IN = re.compile(r"(?i)(?:try again|retry|wait|available again|resets?)\s+(?:in|after)(?:\s*:\s*|\s+)"
+                 r"(" + _PART + r"(?:(?:\s*,\s*|\s+and\s+|\s*)" + _PART + r"){0,2})")
 _AT = re.compile(r"(?i)(?:try again|retry|available again|resets?)\s+(?:at|after|on)\s+"
                  r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|UTC|[+-]\d{2}:?\d{2})?"
                  r"|[A-Z][a-z]{2}, \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT)")
@@ -118,8 +121,8 @@ def from_body(body: bytes, now: float) -> tuple[float | None, str]:
             return _clamp(w), "body (JSON)"
     m = _IN.search(text)
     if m:
-        unit = m.group(2).lower()
-        return _clamp(float(m.group(1)) * _UNITS.get(unit, _UNITS.get(unit.rstrip("s"), 1))), "body (text)"
+        parts = _DURATION.findall(m.group(1))
+        return _clamp(sum(float(n) * _UNITS[unit.lower()] for n, unit in parts)), "body (text)"
     m = _AT.search(text)
     if m:
         w = _when(m.group(1), now)

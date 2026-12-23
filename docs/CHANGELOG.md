@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.2 — 2026-12-23
+
+- **A retry time written like `22h18m2s` is understood.** GoDaddy's and Brandsight's WHOIS servers refuse with "Rate limit exceeded. Try again after: 22h18m2s." The reader wanted a space before the number, not a colon, and a single unit, so the stated time was missed and each address asked again after the default 60 seconds: hundreds of refusals a day against a limit that had said when it would end. Durations with a colon, and with hours, minutes and seconds together, are now read, and the address rests for the stated time (at most a day, as before).
+
 ## 0.18.1 — 2026-12-23
 
 - **crt.sh windows by expiry date read only their own part of the database.** crt.sh's certificate table is partitioned by `coalesce(x509_notAfter(CERTIFICATE), 'infinity')`. The windows used plain `x509_notAfter()`, so every window read all 27 partitions and a large organisation's windows ran into crt.sh's 1-minute statement limit. They now use the partition expression.
