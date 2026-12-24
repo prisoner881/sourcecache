@@ -64,6 +64,13 @@ def _looks_like_html(headers: dict[str, str], body: bytes) -> bool:
     return start.startswith((b"<!doctype html", b"<html"))
 
 
+def html_error(source: Source, status: int, headers: dict[str, str], body: bytes) -> bool:
+    """An HTML page from a source that answers in JSON, RDAP or crt.sh's formats: its server is at fault
+    (rdap.nic.net.ng, 24 December 2026: Tomcat's 404 page for every .ng domain), whatever the status says."""
+    return (source.validate in ("json", "json_array", "rdap", "crtsh") and status in (200, *source.negative_status)
+            and _looks_like_html(headers, body))
+
+
 def redirects_to_home_page(location: str, host: str | None, path: str | None) -> bool:
     """A redirect from a specific page to the same site's root: a soft refusal or "nothing here"
     (dnshistory.org answers blocked clients this way), not an answer worth keeping."""
@@ -92,7 +99,7 @@ def check(source: Source, status: int, headers: dict[str, str], body: bytes,
         # A JSON or RDAP API answers "not found" in its own format. An HTML page
         # (crt.sh sometimes sends Apache's 404 page for a valid query) is a
         # transient server error: caching it would hide real data for negative_ttl.
-        if source.validate in ("json", "json_array", "rdap", "crtsh") and _looks_like_html(headers, body):
+        if html_error(source, status, headers, body):
             return Verdict(False, reason=f"status {status} with an HTML error page")
         if source.validate == "rdap" and host == "rdap.org" and NO_RDAP_SERVICE in body[:4096]:
             return Verdict(True)  # about the whole TLD, not "this domain is not registered"

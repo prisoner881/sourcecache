@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.5 — 2026-12-24
+
+- **An HTML error page from an RDAP or JSON source no longer hides the answer already held.** On 24 December the .ng registry's RDAP server gave its web server's own "404 Not Found" page for every domain, registered or not. sourcecache did not store the page but passed it on, and two domainfinder runs lost the registrant of a .ng domain although a copy from days before was held. The held copy now stands in (marked `STALE`), as it does for a 429 or a 5xx. An RDAP server's own 404 ("not registered") still counts as an answer, and with no copy held the page is passed on as before.
+
 ## 0.18.4 — 2026-12-24
 
 - **sourcecache no longer runs out of open files.** A process starts with room for 1,024 open files, connections included. At 1:11 AM on 24 December two large domainfinder runs (Salesforce and Honeywell) together went past that, and for four minutes sourcecache could accept or open almost nothing; Honeywell's run lost nameserver and mail evidence for it. The process now raises its own limit at the start, up to 65,536 or what the system already allows it (no system setting changes). `/stats` gives `open_files`: how many are open, and the limit.

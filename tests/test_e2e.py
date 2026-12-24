@@ -178,6 +178,30 @@ def test_an_expired_answer_stands_in_when_the_lookup_fails(tmp_path, upstream):
 
     run(t())
 
+
+def test_an_html_404_from_an_rdap_server_does_not_hide_the_kept_answer(tmp_path, upstream):
+    """24 December 2026: rdap.nic.net.ng gave its web server's 404 page for every .ng domain, and two runs lost the
+    registrant they had read days before. RDAP's own 404 (not registered) still replaces the old answer."""
+    async def t():
+        extra = {"cache": {"min_ttl": "0s", "stale_for": "1h"}, "dns": {"stale_for": "0s"},
+                 "sources": [{"name": "rdap_domain", "ttl": "1s"}]}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            url = "https://rdap.org/domain/held.test"
+            first = await c.get(url)
+            assert first.status_code == 200
+            await asyncio.sleep(1.2)
+            upstream.broken_paths = {"/domain/held.test", "/domain/new.test"}
+            r = await c.get(url)
+            assert r.status_code == 200 and r.headers["x-source-cache"].startswith("STALE")
+            assert r.content == first.content
+            r = await c.get("https://rdap.org/domain/new.test")  # nothing kept: passed on, not stored
+            assert r.status_code == 404 and r.headers["x-source-cache"].startswith("MISS")
+            r = await c.get("https://rdap.org/domain/missing.test")
+            assert r.status_code == 404 and r.headers["x-source-cache"].startswith("MISS")
+
+    run(t())
+
+
 def test_ttl_never_exceeds_source_ttl_or_30_days(tmp_path, upstream):
     async def t():
         async with running(tmp_path, upstream) as (app, c, *_):

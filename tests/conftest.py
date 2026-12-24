@@ -111,6 +111,8 @@ def make_handler(up: Upstream):
                 r.answer.append(dns.rrset.from_text(qm.question[0].name, 300, "IN", "A", "192.0.2.7"))
                 return self._send(200, r.to_wire(), "application/dns-message")
             if parts.path.startswith(("/domain/", "/rdap/domain/")):
+                if parts.path in up.__dict__.get("broken_paths", ()):  # the server's own error page, not RDAP's 404
+                    return self._send(404, b"<!doctype html><title>HTTP Status 404</title>", "text/html;charset=utf-8")
                 if parts.path.endswith("missing.test"):
                     return self._send(404, b"", "application/rdap+json")
                 doc = {"objectClassName": "domain", "n": len(up.log)}

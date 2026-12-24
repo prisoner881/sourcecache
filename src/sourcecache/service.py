@@ -391,6 +391,10 @@ class CacheService:
             stale = await self._stale(source, key, req, f"HTTP {fetched.status}")
             if stale is not None:
                 return stale
+        elif validate.html_error(source, fetched.status, {k.lower(): v for k, v in fetched.headers}, fetched.body):
+            stale = await self._stale(source, key, req, f"HTTP {fetched.status} with an HTML error page")
+            if stale is not None:
+                return stale
         elif source.validate == "web" and validate.bot_check(
                 fetched.status, {k.lower(): v for k, v in fetched.headers}, fetched.body):
             # never past the check (nor from another address): a real copy from the last days stands in
