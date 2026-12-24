@@ -1,6 +1,8 @@
 """Interfaces whose address is looked up by name (DHCP): it can change or vanish while sourcecache runs."""
 
 import asyncio
+import errno
+import resource
 
 import pytest
 
@@ -122,3 +124,35 @@ def test_stopping_does_not_wait_for_idle_clients(tmp_path, upstream, monkeypatch
             app.stop = stopped
 
     run(t())
+
+
+def test_out_of_open_files_does_not_lose_the_addresses(tmp_path, upstream, addresses, monkeypatch):
+    async def go():
+        async with running(tmp_path, upstream, extra=_cfg(upstream, "va", "vb")) as (app, *_):
+            def none_left(name):
+                raise outbound.OutOfFiles("too many open files")
+            monkeypatch.setattr(outbound, "interface_ipv4", none_left)
+            app.pool.refresh_addresses()
+            assert [i.address for i in app.pool.ifaces] == ["127.0.0.1", "127.0.0.2"]
+    run(go())
+
+
+def test_an_address_check_without_a_free_file_says_so(monkeypatch):
+    def full(*a, **k):
+        raise OSError(errno.EMFILE, "Too many open files")
+    monkeypatch.setattr(outbound.socket, "socket", full)
+    with pytest.raises(outbound.OutOfFiles):
+        outbound.interface_ipv4("lo")
+
+
+def test_the_limit_of_open_files_is_raised_and_reported():
+    old = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        low = min(512, old[1])
+        resource.setrlimit(resource.RLIMIT_NOFILE, (low, old[1]))
+        before, now = outbound.raise_file_limit(want=min(2048, old[1]))
+        assert before == low and now == min(2048, old[1])
+        assert outbound.open_files()["limit"] == now and outbound.open_files()["now"] > 0
+        assert outbound.raise_file_limit(want=low) == (now, now)  # never lowered
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, old)

@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.4 — 2026-12-24
+
+- **sourcecache no longer runs out of open files.** A process starts with room for 1,024 open files, connections included. At 1:11 AM on 24 December two large domainfinder runs (Salesforce and Honeywell) together went past that, and for four minutes sourcecache could accept or open almost nothing; Honeywell's run lost nameserver and mail evidence for it. The process now raises its own limit at the start, up to 65,536 or what the system already allows it (no system setting changes). `/stats` gives `open_files`: how many are open, and the limit.
+- **Being out of open files is not taken for lost addresses.** The check of the interfaces' addresses needs a file of its own; when it could not have one, every interface was marked as without an address (13,673 times in those minutes). The known addresses are now kept.
+
 ## 0.18.3 — 2026-12-23
 
 - **A connection crt.sh's database does not accept is tried again from another interface.** On the afternoon of 23 December a busy crt.sh:5432 dropped about one connection attempt in ten, from no address in particular (its web port and other hosts were fine). Each drop cost 15 seconds and counted as a failure, and three in a row paused the database for 10 minutes: 75 searches went to the web API in two hours. An attempt now ends after 8 seconds and is repeated elsewhere (once; twice for a search with its own limit or window). Only a search that fails on all of them counts as a failure.

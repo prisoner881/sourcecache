@@ -28,7 +28,7 @@ from .config import Config, Source, keep_by_source, keep_expired
 from .dnszones import DnsZones
 from . import crtsh_db
 from .crtsh_db import CrtshDatabase, translate as crtsh_translate
-from .outbound import OutboundPool, UpstreamError, UpstreamResponse
+from .outbound import OutboundPool, UpstreamError, UpstreamResponse, open_files
 from .store import Entry, Store
 
 log = logging.getLogger(__name__)
@@ -636,6 +636,7 @@ class CacheService:
         return {
             "uptime_seconds": int(time.time() - self._started),
             "in_flight": len(self._inflight),
+            "open_files": open_files(),
             "last_prune": self.last_prune,
             "sources": {
                 n: {**self.m(n).as_dict(), "stored_entries": stored[n].entries if n in stored else 0,

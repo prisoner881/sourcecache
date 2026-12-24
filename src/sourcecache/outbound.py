@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+import errno
 import fcntl
 import logging
+import os
+import resource
 import socket
 import ssl
 import struct
@@ -139,13 +142,44 @@ def interface_exists(name: str) -> bool:
         return False
 
 
+class OutOfFiles(Exception):
+    """No file could be opened to ask with: says nothing about what was asked."""
+
+
+def raise_file_limit(want: int = 65536) -> tuple[int, int]:
+    """Raise this process's own limit of open files (connections included) as far as the system
+    already allows it, up to `want`. The usual starting value, 1,024, is too low for two
+    large runs at once. Returns (before, now)."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    goal = want if hard == resource.RLIM_INFINITY else min(want, hard)
+    if soft == resource.RLIM_INFINITY or soft >= goal:
+        return soft, soft
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (goal, hard))
+    except (OSError, ValueError) as e:
+        log.warning("the limit of %d open files could not be raised: %s", soft, e)
+        return soft, soft
+    return soft, goal
+
+
+def open_files() -> dict:
+    """Open files and connections of this process now, and the limit."""
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    try:
+        return {"now": len(os.listdir("/proc/self/fd")) - 1, "limit": limit}
+    except OSError:  # none left to look with, or not Linux
+        return {"now": None, "limit": limit}
+
+
 def interface_ipv4(name: str) -> str | None:
-    """The IPv4 address of a network interface (Linux), or None."""
+    """The IPv4 address of a network interface (Linux), or None. OutOfFiles when it cannot be asked."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             packed = fcntl.ioctl(s.fileno(), SIOCGIFADDR, struct.pack("256s", name.encode()[:15]))
         return socket.inet_ntoa(packed[20:24])
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise OutOfFiles(str(e)) from e
         return None
 
 
@@ -206,7 +240,10 @@ class OutboundPool:
         for i in self.ifaces:
             if not i.follow:
                 continue
-            address = interface_ipv4(i.name)
+            try:
+                address = interface_ipv4(i.name)
+            except OutOfFiles:
+                return  # not a lost address: keep the ones known
             if address == i.address:
                 continue
             old, i.address = i.address, address

@@ -10,7 +10,7 @@ import time
 from .admin import AdminServer
 from .certs import Authority
 from .config import Config
-from .outbound import OutboundPool
+from .outbound import OutboundPool, raise_file_limit
 from .proxy import ProxyServer
 from .service import CacheService
 from .store import SQLiteStore
@@ -81,6 +81,8 @@ class App:
 
 
 async def serve(config: Config, check_public_ips: bool = True) -> None:
+    before, now = raise_file_limit()
+    log.info("open files allowed: %d (was %d)", now, before)
     app = App(config, check_public_ips)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
