@@ -56,6 +56,7 @@ UNREACHABLE_TRIES = 4  # interfaces without a connection before a host counts as
 UNREACHABLE_BUDGET = 30.0  # seconds of failed connections per request; tools give up after about 20
 UNREACHABLE_PAUSE = 60.0  # then, for this long, each request tries one interface only
 MAX_RETRY_AFTER = 3600.0
+LONG_STATED_WAIT = 3600.0  # a wait this long is a quota's reset time, not a guess: not doubled
 SIOCGIFADDR = 0x8915
 
 
@@ -731,7 +732,8 @@ class OutboundPool:
                       first: float | None = None) -> float:
         """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time.
         ``first`` replaces the 30 min: the longest wait the source itself asked for, when it did each time
-        (a registrar's "Retry-After: 60" must not cost half an hour).
+        (a registrar's "Retry-After: 60" must not cost half an hour). A stated wait of an hour or more is
+        kept as it is, never doubled.
         Requests that were refused together count once."""
         left = self.host_rest_until.get(host, 0.0) - time.monotonic()
         if left > 0:
@@ -739,7 +741,10 @@ class OutboundPool:
         streak = self.host_streak.get(host, 0) + 1
         self.host_streak[host] = streak
         base = self.config.host_backoff if first is None else max(first, self.config.default_cooldown)
-        wait = min(base * 2 ** (streak - 1), self.config.host_backoff_max)
+        if first is not None and first >= LONG_STATED_WAIT:
+            wait = min(first, self.config.host_backoff_max)  # a daily quota's reset: later than the source said only loses the new quota
+        else:
+            wait = min(base * 2 ** (streak - 1), self.config.host_backoff_max)
         now_m = time.monotonic()
         self.host_rest_until[host] = now_m + wait
         for i in self.ifaces:

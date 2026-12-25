@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.7 — 2026-12-25
+
+- **A long wait stated by a source is no longer doubled.** When a source refuses every address several times in a row, sourcecache doubles the rest each time. It also did that with a daily quota's own reset time: GoDaddy's and Brandsight's RDAP servers said "again in 18.7 hours" and were rested for 24, five hours into the new quota. A stated wait of an hour or more is now kept as stated; shorter ones still double.
+
 ## 0.18.6 — 2026-12-25
 
 - **A crt.sh window answered from a cut-off web API answer says that it is cut off.** When crt.sh's database gives up on a window, the web API's rows are filtered to it. For a large organisation those are an arbitrary 10,000 of the whole search, so the window could come back with few rows or none and nothing to show that more exist: a search for one half-year of a large company's certificates returned an empty list. Such an answer now carries `X-Crtsh-Limit` equal to the rows in it, which a client such as domainfinder reads as cut off, so it can split the window. In domainfinder's last full re-run 21 of 398 companies had at least one filtered web answer.

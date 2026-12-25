@@ -222,6 +222,18 @@ def test_backoff_is_capped(tmp_path, upstream):
     run(t())
 
 
+def test_a_long_stated_wait_is_not_doubled(tmp_path, upstream):
+    """GoDaddy's daily quota: refused after two earlier rests, it said 18.7 hours and rested 24."""
+    async def t():
+        async with running(tmp_path, upstream, extra=_backoff_cfg(upstream)) as (app, *_):
+            app.pool.host_streak["rdap.registrar.test"] = 2
+            assert app.pool.back_off_host("rdap.registrar.test", first=67345.0) == 67345.0
+            app.pool.host_streak["rdap.other.test"] = 2  # a short one still doubles
+            assert app.pool.back_off_host("rdap.other.test", first=60.0) >= 240.0
+
+    run(t())
+
+
 def _awake(app):
     for st in app.pool._state.values():
         st.rest_until = 0.0
