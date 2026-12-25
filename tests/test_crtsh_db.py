@@ -473,6 +473,30 @@ def test_a_windowed_search_is_asked_of_the_database_and_the_web_answer_filtered(
     run(t())
 
 
+def test_a_window_from_a_cut_off_web_answer_says_it_is_cut_off(tmp_path, upstream):
+    """The web API stops at 10,000 rows of the whole search: few or none of the window's rows may be
+    among them, which must not look like a window without certificates."""
+    pg = FakePg()
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_db_config(upstream, pg)) as (app, c, *_):
+            pg.mode = "error"
+            url = "https://crt.sh/?O=Acme&output=json&limit=50000&not_after_from="
+            old = {"not_after": "2020-06-01T00:00:00", "result_count": 1}
+            upstream.crtsh_rows = [{**old, "id": n} for n in range(9998)] + [
+                {"not_after": "2025-06-01T00:00:00", "result_count": 1, "id": 9998 + n} for n in range(2)]
+            r = await c.get(url + "2026-01-01")
+            assert json.loads(r.content) == [] and r.headers["x-crtsh-limit"] == "0"
+            r = await c.get(url + "2025-01-01")
+            assert len(json.loads(r.content)) == 2 and r.headers["x-crtsh-limit"] == "2"
+            assert crtsh_db.truncated(r.content, int(r.headers["x-crtsh-limit"]))
+            upstream.crtsh_rows = upstream.crtsh_rows[-50:]  # the whole search fits: nothing is missing
+            r = await c.get(url + "2026-01-01")
+            assert json.loads(r.content) == [] and "x-crtsh-limit" not in r.headers
+
+    run(t())
+
+
 def test_a_window_on_the_json_address_and_a_malformed_window_are_never_stored_unfiltered(tmp_path, upstream):
     """crt.sh ignores the window, so /json?...&not_after_from= stored every year's rows as that window's."""
     pg = FakePg()

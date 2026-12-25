@@ -122,6 +122,8 @@ def make_handler(up: Upstream):
                 return self._send(200, json.dumps(doc).encode(), "application/rdap+json")
             if "html" in q:
                 return self._send(200, b"<html>error</html>", "text/html")
+            if "O" in q and "crtsh_rows" in up.__dict__:  # crt.sh's web API with these rows
+                return self._send(200, json.dumps(up.crtsh_rows).encode())
             extra = [("Cache-Control", f"max-age={q['maxage']}")] if "maxage" in q else []
             if "gzip" in q:
                 import gzip

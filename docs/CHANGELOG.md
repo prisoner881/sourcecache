@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.18.6 — 2026-12-25
+
+- **A crt.sh window answered from a cut-off web API answer says that it is cut off.** When crt.sh's database gives up on a window, the web API's rows are filtered to it. For a large organisation those are an arbitrary 10,000 of the whole search, so the window could come back with few rows or none and nothing to show that more exist: a search for one half-year of a large company's certificates returned an empty list. Such an answer now carries `X-Crtsh-Limit` equal to the rows in it, which a client such as domainfinder reads as cut off, so it can split the window. In domainfinder's last full re-run 21 of 398 companies had at least one filtered web answer.
+
 ## 0.18.5 — 2026-12-24
 
 - **An HTML error page from an RDAP or JSON source no longer hides the answer already held.** On 24 December the .ng registry's RDAP server gave its web server's own "404 Not Found" page for every domain, registered or not. sourcecache did not store the page but passed it on, and two domainfinder runs lost the registrant of a .ng domain although a copy from days before was held. The held copy now stands in (marked `STALE`), as it does for a 429 or a 5xx. An RDAP server's own 404 ("not registered") still counts as an answer, and with no copy held the page is passed on as before.

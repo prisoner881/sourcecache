@@ -546,10 +546,16 @@ class CacheService:
                             body)
         body = r.body
         if web_ok and win:
-            body = json.dumps([row for row in json.loads(r.body) if crtsh_db.in_window(row, win)],
-                              separators=(",", ":"), ensure_ascii=False).encode()
-            return _Fetched(r.status, r.reason, [(k, v) for k, v in r.headers if k.lower() != "content-length"]
-                            + [("X-Crtsh-Route", "web (filtered to the window)")], body)
+            rows = json.loads(r.body)
+            inside = [row for row in rows if crtsh_db.in_window(row, win)]
+            body = json.dumps(inside, separators=(",", ":"), ensure_ascii=False).encode()
+            hdrs = [(k, v) for k, v in r.headers if k.lower() != "content-length"] + [
+                ("X-Crtsh-Route", "web (filtered to the window)")]
+            if len(rows) >= crtsh_db.WEB_LIMIT - 10:
+                # the web API cut the whole search off, so the window's part of it is cut off too, even with
+                # no row left: a limit equal to what is here says so (a client compares its count with it)
+                hdrs.append(("X-Crtsh-Limit", str(sum(int(row.get("result_count") or 1) for row in inside))))
+            return _Fetched(r.status, r.reason, hdrs, body)
         return _Fetched(r.status, r.reason, r.headers + ([("X-Crtsh-Route", "web")] if web_ok else []), body)
 
     async def _own_dns_zone(self, req: ClientRequest) -> UpstreamResponse | None:
