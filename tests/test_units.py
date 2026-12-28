@@ -704,3 +704,19 @@ def test_the_refresh_override_is_read_from_headers_and_dns():
         fetched_at = 100.0
     assert fresh.outdated(E(), 200.0) and not fresh.outdated(E(), 50.0) and not fresh.outdated(E(), None)
     assert not fresh.outdated(None, 200.0)
+
+
+def test_grepapp_mcp_failures_inside_a_200_are_recognized():
+    """grep.app's MCP endpoint answers 200 for everything; its rate limit came as a JSON parse error (27 Dec 2026)."""
+    src = next(s for s in config.parse({}).sources if s.name == "grepapp_mcp")
+    limited = (r"""data: {"result":{"content":[{"type":"text","text":"Unexpected token 'T', \"Too Many R\"... is not """
+               r"""valid JSON"}],"isError":true},"jsonrpc":"2.0","id":3}""")
+    # found code that itself talks about errors and rate limits is an answer
+    found = (r"""data: {"result":{"content":[{"type":"text","text":"Repository: a/b\n{\"isError\":true} """
+             r"""{\"error\": {}} \"text\":\"Too Many Requests\""}]},"jsonrpc":"2.0","id":3}""")
+    failed = 'data: {"jsonrpc":"2.0","error":{"code":-32602,"message":"Invalid arguments"},"id":3}'
+    none = 'data: {"result":{"content":[{"type":"text","text":"No results found for your query."}]},"id":3}'
+    hit = lambda pats, s: any(p.search(s if isinstance(s, str) else s) for p in pats)
+    assert src.cache_post and src.matches("mcp.grep.app", "/")
+    assert [hit(src.reject_body, s) for s in (limited, found, failed, none)] == [True, False, True, False]
+    assert [hit(src.rate_limit_body, s) for s in (limited, found, failed, none)] == [True, False, False, False]

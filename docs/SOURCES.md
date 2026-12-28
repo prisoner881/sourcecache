@@ -44,7 +44,8 @@ SF = structurefinder, DF = domainfinder, DC = dnschecker, MC = mailchecker, HM =
 | structurefinder | FCC ULS ownership file | data.fcc.gov | `fcc_uls` |
 | structurefinder | PUDL FERC Form 1 database | s3.us-west-2.amazonaws.com | `pudl` |
 | hypermass | CommonCrawl index | index.commoncrawl.org | `commoncrawl` |
-| hypermass | grep.app | grep.app | `grepapp` |
+| hypermass | grep.app, the website's own search address (turns programs away with a browser check) | grep.app | `grepapp` |
+| (none yet) | grep.app's official MCP endpoint, for programs | mcp.grep.app | `grepapp_mcp` |
 | hypermass | ip.thc.org | ip.thc.org | `thc` |
 | hypermass | DNSHistory | dnshistory.org | `dnshistory` |
 | hypermass | RapidDNS | rapiddns.io | `rapiddns` |

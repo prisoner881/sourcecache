@@ -47,7 +47,6 @@ FRAGILE = [
     ("https://rapiddns.io/subdomain/example.com?full=1", "rapiddns"),
     ("https://api.subdomain.center/?domain=example.com", "subdomain_center"),
     ("https://index.commoncrawl.org/collinfo.json", "commoncrawl"),
-    ("https://grep.app/api/search?q=example.com&page=1", "grepapp"),
     ("https://dnshistory.org/subdomains/1/example.com", "dnshistory"),
     ("http://www.sitedossier.com/parentdomain/iana.org", "sitedossier"),
     # one call of HackerTarget's small free daily quota per run; quota replies are not cached
@@ -125,6 +124,20 @@ def test_unregistered_domain_rdap_404_is_a_negative_answer(live):
 def test_cloudflare_doh_json(live):
     miss_then_hit(live, "https://cloudflare-dns.com/dns-query?name=example.org&type=A", "doh", 200,
                   headers={"Accept": "application/dns-json"})
+
+
+def test_grepapp_official_endpoint(live):
+    """grep.app's interface for programs. (The website's own search address turns programs away.)"""
+    q = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "searchGitHub", "arguments": {"query": "@example.com", "path": "CODEOWNERS"}}}
+    h = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"}
+    r1 = live.client.post("https://mcp.grep.app/", json=q, headers=h)
+    r2 = live.client.post("https://mcp.grep.app/", json=q, headers=h) if state(r1) in ("MISS", "HIT") else None
+    if r1.status_code != 200 or '"isError":true' in r1.text:
+        assert state(r1) != "HIT"
+        pytest.skip(f"grepapp_mcp: upstream refused or failed ({r1.status_code}); not cached, as it should be")
+    assert '"content"' in r1.text, r1.text[:200]
+    assert r2.headers["x-source-cache"] == "HIT; source=grepapp_mcp" and r2.content == r1.content
 
 
 def test_doh_post_is_cached_and_carries_each_callers_id(live):

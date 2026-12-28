@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.19.0 — 2026-12-27
+
+- **grep.app through its official interface for programs.** The website's own search address (`grep.app/api/search`), the only one configured until now, turns every program away with a browser check, whatever its IP: 23 requests recorded, no answer. grep.app offers programs a separate endpoint, `mcp.grep.app` (MCP over HTTP, no key), which answers. It is now the source `grepapp_mcp`: searches are POSTs, cached for a day by their body. It reports every failure, its own rate limit included, inside a 200 answer; those are recognized and never cached. It gives at most 10 results per search, without further pages.
+- The live tests ask the official endpoint instead of the website, which no longer gets a daily request from us.
+
 ## 0.18.7 — 2026-12-25
 
 - **A long wait stated by a source is no longer doubled.** When a source refuses every address several times in a row, sourcecache doubles the rest each time. It also did that with a daily quota's own reset time: GoDaddy's and Brandsight's RDAP servers said "again in 18.7 hours" and were rested for 24, five hours into the new quota. A stated wait of an hour or more is now kept as stated; shorter ones still double.
