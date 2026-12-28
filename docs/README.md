@@ -154,6 +154,7 @@ See [sourcecache.example.yaml](sourcecache.example.yaml) and the built-in defaul
 | `honor_no_store` | Respect `no-store` / `no-cache` from the source. |
 | `rate_limit_status`, `rate_limit_home_redirect` | Statuses (e.g. `[403]`) or a redirect to the site's home page that mean "this IP is blocked": the request moves to the next interface, like a 429. Set for the scraped sources. |
 | `rate_limit_reset_utc` | A daily quota's reset time, `"HH:MM"` UTC: a refused IP rests until the next one (HackerTarget: `"01:10"`). |
+| `retry_status` | Statuses the source gives when it is busy for a moment (e.g. `[503]`): the request is sent once more after 2 seconds. |
 | `host_backoff` | How long the host first rests on every interface after refusing all that were tried without stating a time, in place of `outbound.host_backoff`; doubles like it. For limits that pass quickly. |
 | `rate_limit_body`, `rate_limit_cooldown` | Regular expressions for answers that mean "quota spent for this IP" although the status is not 429 (HackerTarget answers 200). Such an answer rests that interface for that host (`rate_limit_cooldown`, default `outbound.default_cooldown`) and the request moves to the next interface. |
 | `user_agent` (also top-level, for every source) | Sent upstream when the tool's User-Agent is missing or a generic library default (curl, python-httpx, python-requests, …). A descriptive User-Agent from the tool is kept. SEC and Wikidata refuse generic ones. Keep it in your local `sourcecache.yaml`: it usually holds a name and email. |

@@ -50,6 +50,7 @@ DROP_REQUEST = HOP_BY_HOP | {"host", "content-length", "accept-encoding"}
 DROP_RESPONSE = HOP_BY_HOP | {"content-encoding", "content-length", "set-cookie", "date", "age", "alt-svc"}
 
 BURST_TRIES = 5  # refusals that say "again in 0 seconds" before giving up
+BUSY_PAUSE = 2.0  # seconds before a source that was busy for a moment (retry_status) is asked once more
 BURST_PAUSE = 0.7  # seconds, then twice as long each time: 0.7 + 1.4 + 2.8
 CONNECT_FAILURE_COOLDOWN = 15.0
 UNREACHABLE_TRIES = 4  # interfaces without a connection before a host counts as down (one rescue took three)
@@ -512,7 +513,8 @@ class OutboundPool:
                       not_found: tuple[int, ...] = (), stall: float | None = None, max_body: int | None = None,
                       connect_tries: int | None = None,
                       timeout: tuple[float, float] | None = None,
-                      max_tries: int | None = None, host_backoff: float | None = None) -> UpstreamResponse:
+                      max_tries: int | None = None, host_backoff: float | None = None,
+                      retry_status: tuple[int, ...] = ()) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
@@ -522,7 +524,8 @@ class OutboundPool:
         otherwise hang on one stuck connection.
         ``max_body``, ``connect_tries``, ``timeout`` (connect, answer): the web port's own limits; the
         defaults are cache.max_body, four interfaces before a host counts as down, and the outbound timeouts.
-        ``host_backoff``: the source's own first host-wide rest, when it states no waiting time."""
+        ``host_backoff``: the source's own first host-wide rest, when it states no waiting time.
+        ``retry_status``: statuses the source gives when it is busy for a moment: asked once more after a pause."""
         host = (urlsplit(url).hostname or "").lower()
         down_after = connect_tries or UNREACHABLE_TRIES
         if source == WEB_SOURCE and len(self.web_hosts) < 500_000:
@@ -530,7 +533,7 @@ class OutboundPool:
         tried: set[str] = set()
         last_429: UpstreamResponse | None = None
         last_error: Exception | None = None
-        stalls = bursts = unreachable = 0
+        stalls = bursts = unreachable = busy = 0
         began = time.monotonic()
         stated_waits: list[float | None] = []  # per refusal: the retry time the source stated, if it did
         rot = self.rotation.setdefault(host, Counter())
@@ -638,6 +641,13 @@ class OutboundPool:
                     bursts += 1
                     if 2 <= bursts < BURST_TRIES:
                         await asyncio.sleep(BURST_PAUSE * 2 ** (bursts - 2))
+                continue
+            if resp.status in retry_status and not busy:
+                busy = 1
+                self.note(host, iface, "server_error")
+                log.info("%s answered %d via %s; asking once more", host, resp.status, iface.name)
+                tried.discard(iface.name)  # not this address's doing: with one interface, ask from it again
+                await asyncio.sleep(BUSY_PAUSE)
                 continue
             answer = _is_answer(resp, url, not_found)
             self.note(host, iface, "ok" if answer else "server_error" if resp.status >= 500

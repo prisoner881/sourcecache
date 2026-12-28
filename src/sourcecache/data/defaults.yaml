@@ -280,6 +280,7 @@ sources:
     hosts: [api.subdomain.center]
     ttl: 1d
     validate: json
+    retry_status: [503]               # now and then, and it answers when asked again (28 Dec 2026)
     limits: {concurrency: 1, interval: 2s}
 
   - name: hackertarget                # domainfinder (findshareddns, reverseiplookup), hypermass (hostsearch)

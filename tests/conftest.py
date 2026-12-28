@@ -84,6 +84,10 @@ def make_handler(up: Upstream):
                 time.sleep(float(q["slow_s"]))
             if client in q.get("ratelimit_from", "").split(","):
                 return self._send(429, b"slow down", "text/plain", [("Retry-After", "30")])
+            if "busy" in q and up.count("busy=" + q["busy"]) == 1:  # busy for a moment: only the first request
+                return self._send(503, b"busy", "text/plain")
+            if "poll" in q:  # Cert Spotter's end of a list: "ask this again in an hour"
+                return self._send(200, b"[]", extra=[("Retry-After", "3600")])
             if "burst" in q:  # one limit for all addresses: nothing for the first `burst` seconds
                 with up.lock:
                     first = up.__dict__.setdefault("bursts", {}).setdefault(q["q"], time.monotonic())

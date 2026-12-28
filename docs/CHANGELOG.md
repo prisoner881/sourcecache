@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.20.3 — 2026-12-28
+
+- **A normal answer no longer carries `Retry-After`.** Cert Spotter ends every list with "ask this again in an hour"; Hypermass took that for a limit and held back every other domain of the enumeration, and a cached answer repeated it for a day. Refusals keep the header.
+- **SubdomainCenter's 503 is asked once more** after 2 seconds (new per-source setting `retry_status`): it answered the same questions minutes later.
+
 ## 0.20.2 — 2026-12-28
 
 - **Grep.App rests 2 minutes, not 30, after "Too many requests".** Its limit looks like the service's own load, not one address's: two public addresses were refused within 0.2 s. Half an hour's rest cost most of a Hypermass enumeration. New per-source setting `host_backoff`.

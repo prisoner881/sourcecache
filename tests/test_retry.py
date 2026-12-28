@@ -146,6 +146,32 @@ def test_a_source_can_set_its_own_first_host_wide_rest(tmp_path, upstream):
     run(t())
 
 
+def test_a_moments_503_is_asked_once_more(tmp_path, upstream, monkeypatch):
+    monkeypatch.setattr("sourcecache.outbound.BUSY_PAUSE", 0.01)
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_cfg(upstream, retry_status=[503])) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=x&output=json&busy=one")
+            assert r.status_code == 200 and upstream.count("busy=one") == 2
+            r = await c.get("https://crt.sh/?q=x&output=json&busy=one")
+            assert r.headers["x-source-cache"].startswith("HIT") and upstream.count("busy=one") == 2
+
+    run(t())
+
+
+def test_a_normal_answer_carries_no_retry_after(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra=_cfg(upstream)) as (app, c, *_):
+            for state in ("MISS", "HIT"):
+                r = await c.get("https://crt.sh/?q=x&output=json&poll=1")
+                assert r.status_code == 200 and r.headers["x-source-cache"].startswith(state)
+                assert "retry-after" not in r.headers
+            r = await c.get("https://crt.sh/?q=lim&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 429 and "retry-after" in r.headers  # a refusal keeps it
+
+    run(t())
+
+
 def test_host_backoff_doubles_survives_restarts_and_resets_on_success(tmp_path, upstream):
     extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m")
 

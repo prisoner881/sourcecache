@@ -35,6 +35,14 @@ log = logging.getLogger(__name__)
 
 HEADER = "X-Source-Cache"
 
+
+def _answer_headers(status: int, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """A normal answer goes out without "Retry-After". There it only says when the same question is worth
+    asking again (Cert Spotter: an hour, at the end of every list), which the cache decides here. Hypermass
+    took it for a limit and held back all its other domains, and a cached one would repeat it for a day."""
+    return [(k, v) for k, v in headers if k.lower() != "retry-after"] if status == 200 else list(headers)
+
+
 # Library and command-line defaults that identify no one. Sources such as SEC and
 # Wikidata refuse them, so a source's ``user_agent`` replaces them (and a missing one).
 CONTACT = re.compile(r"@|https?://|\bwww\.", re.IGNORECASE)  # an e-mail address or a web address
@@ -360,6 +368,7 @@ class CacheService:
                                             stall=source.stall if source else None,
                                             max_tries=source.max_tries if source else None,
                                             host_backoff=source.host_backoff if source else None,
+                                            retry_status=source.retry_status if source else (),
                                             **self._web_options(source))
             except UpstreamError as e:
                 mm.errors += 1
@@ -378,7 +387,7 @@ class CacheService:
             entry = None
         if entry is not None:
             mm.hits += 1
-            hdrs = entry.headers + [(HEADER, f"HIT; source={source.name}"), ("Age", str(int(entry.age)))]
+            hdrs = _answer_headers(entry.status, entry.headers) + [(HEADER, f"HIT; source={source.name}"), ("Age", str(int(entry.age)))]
             return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), "HIT")
 
         try:
@@ -404,7 +413,7 @@ class CacheService:
             if stale is not None:
                 return stale
         state = "SHARED" if shared else "MISS"
-        hdrs = fetched.headers + [(HEADER, f"{state}; source={source.name}")]
+        hdrs = _answer_headers(fetched.status, fetched.headers) + [(HEADER, f"{state}; source={source.name}")]
         return Answer(fetched.status, fetched.reason, hdrs, self._fix_doh_id(req, fetched.headers, fetched.body), state)
 
     async def _only_if_cached(self, source: Source, key: bytes, req: ClientRequest) -> Answer:
@@ -426,7 +435,7 @@ class CacheService:
         else:
             mm.stale += 1
         state = "HIT" if fresh else "STALE"
-        hdrs = entry.headers + [(HEADER, f"{state}; source={source.name}"), ("Age", str(int(entry.age)))]
+        hdrs = _answer_headers(entry.status, entry.headers) + [(HEADER, f"{state}; source={source.name}"), ("Age", str(int(entry.age)))]
         return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), state)
 
     def _web_options(self, source: Source | None) -> dict:
@@ -449,7 +458,7 @@ class CacheService:
         mm.stale += 1
         log.info("%s %s: %s; answering with the copy from %.1f days ago", req.method, req.host, why,
                  entry.age / 86400)
-        hdrs = entry.headers + [(HEADER, f"STALE; source={source.name}"), ("Age", str(int(entry.age))),
+        hdrs = _answer_headers(entry.status, entry.headers) + [(HEADER, f"STALE; source={source.name}"), ("Age", str(int(entry.age))),
                                 ("Warning", '110 - "Response is Stale"')]
         return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), "STALE")
 
@@ -509,6 +518,7 @@ class CacheService:
                                                       stall=source.stall if source else None,
                                                       max_tries=source.max_tries if source else None,
                                                       host_backoff=source.host_backoff if source else None,
+                                                      retry_status=source.retry_status if source else (),
                                                       **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
