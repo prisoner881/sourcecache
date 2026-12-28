@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.20.0 — 2026-12-28
+
+- **The rest of Hypermass's sources.** New: `alienvault`, `urlscan`, `dnsdumpster`, `zetalytics` and `prospeo` (with keys, which go upstream but never into the cache), and `wayback`, `duckduckgo`, `ask`, `dnsrepo` and `public_dns`. Until now the proxy refused these hosts, so a Hypermass engine pointed at sourcecache would have lost them. None is asked again from another address after a refusal: a key's quota is the key's, and a site that turns programs away does so on purpose.
+- Prospeo's credit balance is always asked fresh. Its answers name people, so they are deleted when they expire instead of being kept as stand-ins.
+- Not added, because no key is in use: BinaryEdge, Chaos, LeakIX, VirusTotal, Aviato, HunterIO and PassiveTotal. Their hosts are still refused by the proxy.
+
 ## 0.19.1 — 2026-12-28
 
 - **Answers at once after a machine restart.** After a reboot sourcecache accepted connections but answered nothing for about four minutes: its first cleanup of expired answers read hundreds of thousands of rows from a cold disk, in one piece, while every lookup waited. The cleanup now finds its rows in an index alone (`source, expires_at`, replacing the one on `source`; built once at the first start) and works in small steps with lookups in between.

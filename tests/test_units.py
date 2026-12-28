@@ -217,8 +217,9 @@ def test_min_ttl_config():
     # kept their full time whatever the source states, as domainfinder does
     assert {s.name: s.min_ttl / 86400 for s in c.sources if s.min_ttl is not None} == {
         "rdap_domain": 3, "rdap_registrar": 3, "gleif": 7, "sec": 7,
-        "securitytrails": 7, "whoisxml": 7, "domaintools": 7, "viewdns": 7}  # paid: bought once a week
-    assert all(s.min_ttl == s.ttl for s in c.sources if s.min_ttl is not None)
+        "securitytrails": 7, "whoisxml": 7, "domaintools": 7, "viewdns": 7,  # paid: bought once a week
+        "prospeo": 7, "prospeo_account": 0}  # the credits left are never answered from the cache
+    assert all(s.min_ttl == s.ttl for s in c.sources if s.min_ttl)
     assert c.whois_ttl == 7 * 86400
     c = config.parse({"cache": {"min_ttl": "0s"},
                       "sources": [{"name": "doh", "min_ttl": "5m"}]})
@@ -671,6 +672,9 @@ def test_expired_copies_are_kept_until_90_days_old():
     assert c.web.stale_for == 60 * day and c.stale_for == 83 * day  # web pages live 30d; WHOIS 7d
     assert c.dns_stale_for == day
     for s in c.sources:
+        if s.name.startswith("prospeo"):  # people's names and addresses: gone when they expire
+            assert s.stale_for == 0
+            continue
         assert s.ttl + s.stale_for == 90 * day
     old = parse({"cache": {"stale_for": "30d"}})  # one time after expiry for all, as before
     assert old.keep_for is None and old.stale_for == 30 * day and old.sources[0].stale_for is None
@@ -762,3 +766,31 @@ def test_grepapp_mcp_failures_inside_a_200_are_recognized():
     assert src.cache_post and src.matches("mcp.grep.app", "/")
     assert [hit(src.reject_body, s) for s in (limited, found, failed, none)] == [True, False, True, False]
     assert [hit(src.rate_limit_body, s) for s in (limited, found, failed, none)] == [True, False, False, False]
+
+
+def test_hypermass_sources_with_keys_keep_them_out_of_the_cache():
+    from sourcecache import keys
+    from sourcecache.config import load
+
+    cfg = load(None)
+    for host, path, query, headers, name in (
+        ("otx.alienvault.com", "/api/v1/indicators/domain/example.com/passive_dns", "", [("X-OTX-API-KEY", "k")], "alienvault"),
+        ("urlscan.io", "/api/v1/search/", "q=domain%3Aexample.com", [("API-Key", "k")], "urlscan"),
+        ("api.dnsdumpster.com", "/domain/example.com", "", [("X-API-Key", "k")], "dnsdumpster"),
+        ("zonecruncher.com", "/api/v1/subdomains", "q=example.com&token=SECRET&tsfield=last_seen&start=17", [], "zetalytics"),
+        ("api.prospeo.io", "/search-person", "", [("X-KEY", "k")], "prospeo"),
+        ("api.prospeo.io", "/account-information", "", [("X-KEY", "k")], "prospeo_account"),
+        ("web.archive.org", "/cdx/search/cdx", "url=*.example.com/*", [], "wayback"),
+        ("html.duckduckgo.com", "/html/", "q=site:example.com", [], "duckduckgo"),
+        ("www.ask.com", "/web", "q=site:example.com", [], "ask"),
+        ("dnsrepo.noc.org", "/", "domain=example.com", [], "dnsrepo"),
+        ("public-dns.info", "/nameservers-all.csv", "", [], "public_dns"),
+    ):
+        src = cfg.source_for(host, path)
+        assert src is not None and src.name == name and src.max_tries == 1
+        assert not keys.has_credentials(headers, query, src.key_headers, src.key_params)
+        assert "SECRET" not in keys.strip_params(query, src.key_params)
+    zeta = cfg.source_for("zonecruncher.com", "/api/v1/subdomains")
+    a, b = (keys.strip_params(f"q=example.com&token=x&tsfield=last_seen&start={n}", zeta.key_params) for n in (1, 2))
+    assert a == b and "example.com" in a  # its start time moves every second
+    assert cfg.source_for("api.prospeo.io", "/account-information").ttl <= 1  # credits left: always current

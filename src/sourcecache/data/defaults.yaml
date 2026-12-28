@@ -162,6 +162,58 @@ sources:
     max_tries: 1
     limits: {concurrency: 1, interval: 1s}
 
+  - name: alienvault                  # hypermass (passive DNS; X-OTX-API-KEY header)
+    hosts: [otx.alienvault.com]
+    ttl: 7d
+    validate: json
+    key_headers: [x-otx-api-key]
+    max_tries: 1
+    limits: {concurrency: 1, interval: 1s}
+  - name: urlscan                     # hypermass (search; API-Key header)
+    hosts: [urlscan.io]
+    paths: ['/api/v1/search/*', /api/v1/search]
+    ttl: 1d
+    validate: json
+    key_headers: [api-key]
+    max_tries: 1
+    limits: {concurrency: 1, interval: 2s}
+  - name: dnsdumpster                 # hypermass (X-API-Key header)
+    hosts: [api.dnsdumpster.com]
+    ttl: 7d
+    validate: json
+    key_headers: [x-api-key]
+    reject_body: ['(?i)\A\s*\{\s*"error"\s*:']
+    max_tries: 1
+    limits: {concurrency: 1, interval: 2s}
+  - name: zetalytics                  # hypermass (token in the query)
+    hosts: [zonecruncher.com]
+    ttl: 7d
+    validate: json
+    key_params: [token, start]        # start is "90 days before this second": in the cache key, nothing would ever hit
+    max_tries: 1
+    limits: {concurrency: 1, interval: 5s}
+  - name: prospeo_account             # hypermass: credits left, asked before each lookup, so never an old answer
+    hosts: [api.prospeo.io]
+    paths: [/account-information]
+    ttl: 1s
+    min_ttl: 0s
+    stale_for: 0s
+    validate: json
+    key_headers: [x-key]
+    max_tries: 1
+    limits: {concurrency: 1, interval: 500ms}
+  - name: prospeo                     # hypermass (people at a company; each answer costs credits)
+    hosts: [api.prospeo.io]
+    ttl: 7d
+    min_ttl: 7d
+    stale_for: 0s                     # names and e-mail addresses of people: not kept past their ttl
+    validate: json
+    cache_post: true
+    key_headers: [x-key]
+    reject_body: ['"error"\s*:\s*true']
+    max_tries: 1
+    limits: {concurrency: 1, interval: 500ms}
+
   # ---------------------------------------------------------------- registration data
   - name: iana                        # RDAP bootstrap files (structurefinder, domainfinder, hypermass); TLD list (domainfinder)
     hosts: [data.iana.org]
@@ -302,6 +354,38 @@ sources:
     ttl: 1d
     validate: json
     limits: {concurrency: 2, interval: 0s}
+
+  # Sites that turn a program away do so on purpose: not tried again from other addresses (max_tries: 1).
+  - name: wayback                     # hypermass (the Wayback Machine's index)
+    hosts: [web.archive.org]
+    paths: ['/cdx/*']
+    ttl: 7d
+    validate: json
+    max_tries: 1
+    limits: {concurrency: 1, interval: 5s}
+  - name: duckduckgo                  # hypermass (scrape)
+    hosts: [html.duckduckgo.com]
+    ttl: 1d
+    reject_body: ['(?i)anomaly']      # its check for programs, sent with status 200 or 202
+    rate_limit_body: ['(?i)anomaly-modal']
+    max_tries: 1
+    limits: {concurrency: 1, interval: 2s}
+  - name: ask                         # hypermass (its "Bing" plugin asks ask.com)
+    hosts: [www.ask.com]
+    ttl: 1d
+    max_tries: 1
+    limits: {concurrency: 1, interval: 2s}
+  - name: dnsrepo                     # hypermass (scrape, or apikey in the query)
+    hosts: [dnsrepo.noc.org]
+    ttl: 1d
+    key_params: [apikey]
+    max_tries: 1
+    limits: {concurrency: 1, interval: 10s}
+  - name: public_dns                  # hypermass (list of public resolvers)
+    hosts: [public-dns.info]
+    ttl: 1d
+    max_tries: 1
+    limits: {concurrency: 1, interval: 1s}
 
   # ---------------------------------------------------------------- organisation data
   - name: sec_archives                # structurefinder, domainfinder: filed documents never change
