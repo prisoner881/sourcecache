@@ -40,6 +40,7 @@ API_JSON = (b'[{"issuer_ca_id":204411,"issuer_name":"C=GB, O=Sectigo Limited, CN
     ("output=json&q=%25.example.com&exclude=expired", "search"),
     ("q=example.com&output=json&deduplicate=Y", "search"),
     ("O=Comcast%20Corporation&output=json&exclude=expired", "search"),
+    ("CN=example.com&output=json&exclude=expired", "search"),
     ("d=27209383802", "cert"),
 ])
 def test_translated(query, kind):
@@ -57,6 +58,7 @@ def test_translated(query, kind):
     "q=user@example.com&output=json",                 # an e-mail search
     "q=%25example.com&output=json",                   # other wildcards: the web API
     "q=a.%25.example.com&output=json",
+    "CN=%25.example.com&output=json",
     "q=&output=json",
     "d=abc",
     "d=1&d=2",
@@ -511,5 +513,36 @@ def test_a_window_on_the_json_address_and_a_malformed_window_are_never_stored_un
                 assert (await c.get(bad)).headers["x-crtsh-route"] == "web"
                 assert upstream.count("O=Acme") == n  # asked again: not stored
             assert upstream.count("not_after") == 0
+
+    run(t())
+
+
+def test_a_common_name_search_is_answered_from_a_stored_wider_one(tmp_path, upstream):
+    """Hypermass asks ?CN=, domainfinder ?q= with a row limit: the second tool must not ask crt.sh again."""
+    rows = [dict(zip(COLUMNS, r)) for r in ROWS]
+    rows[0]["not_after"], rows[1]["not_after"] = "2099-01-01T00:00:00", "2025-04-02T03:04:04"
+    other = {**rows[0], "id": 7, "common_name": "elsewhere.test", "name_value": "example.com\nelsewhere.test"}
+    cn = "https://crt.sh/?CN=example.com&output=json&exclude=expired"
+
+    async def t():
+        async with running(tmp_path, upstream) as (app, c, *_):
+            r = await c.get(cn)
+            assert r.headers["x-source-cache"].startswith("MISS")  # nothing wider is stored: asked
+            await app.service.store.purge(source="crtsh")
+            from sourcecache import keys
+            from sourcecache.store import Entry
+            import time
+            q = keys.normalize("https", "crt.sh", 443, "/", "q=%.example.com&output=json&exclude=expired&limit=50000")
+            await app.service.store.put(Entry(
+                key=keys.http_key(q), source="crtsh", host="crt.sh", request="GET " + q, status=200,
+                headers=[("Content-Type", "application/json")], body=json.dumps([*rows, other]).encode(),
+                fetched_at=time.time(), expires_at=time.time() + 600))
+            n = upstream.count("")
+            r = await c.get(cn)
+            assert r.headers["x-source-cache"].startswith("HIT") and upstream.count("") == n
+            assert [(x["id"], x["name_value"]) for x in r.json()] == [(rows[0]["id"], "*.example.com")]  # valid, by its CN
+            assert "common_name" not in r.json()[0]
+            r = await c.get(cn, headers={"X-Source-Cache-Fresh-After": str(time.time() + 1)})
+            assert not r.headers["x-source-cache"].startswith("HIT")  # fresh data asked for: crt.sh is asked
 
     run(t())

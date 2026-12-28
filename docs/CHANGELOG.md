@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.22.0 — 2026-12-28
+
+- **Hypermass's crt.sh searches (`?CN=`) are answered from domainfinder's (`?q=`) when those are stored.** The two tools asked about the same domains in different words, so each domain was asked twice. On 15 domains with both answers stored, the derived one missed nothing. With nothing stored, `?CN=` takes the database route like the others; the web API often needed longer than the 15 seconds Hypermass waits.
+
 ## 0.21.0 — 2026-12-28
 
 - **Which tool asked what** (`listen.use_log`, off by default): one JSON line per request of a tool that names itself, with the time, tool, source, host, a short key of the question and how it was answered. It shows which answers one tool's request saved another. A tool names itself with the user part of the proxy address, which `/discover?as=NAME` hands out. Requests without a name are not logged; the question itself is not kept.

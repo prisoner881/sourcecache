@@ -396,6 +396,11 @@ class CacheService:
             hdrs = _answer_headers(entry.status, entry.headers) + [(HEADER, f"HIT; source={source.name}"), ("Age", str(int(entry.age)))]
             return Answer(entry.status, "", hdrs, self._fix_doh_id(req, entry.headers, entry.body), "HIT")
 
+        derived = await self._crtsh_from_wider(source, req) if source.validate == "crtsh" and req.method == "GET" else None
+        if derived is not None:
+            mm.hits += 1
+            return derived
+
         try:
             fetched, shared = await self.coalesce(key, mm, lambda: self._fill(source, key, req, limits))
         except UpstreamError as e:
@@ -528,6 +533,30 @@ class CacheService:
                                                       **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)
+
+    async def _crtsh_from_wider(self, source: Source, req: ClientRequest) -> Answer | None:
+        """A crt.sh search answered from another tool's stored, wider ones (crtsh_db.wider); not stored itself."""
+        found = crtsh_db.wider(req.path, req.query)
+        if found is None:
+            return None
+        name, queries = found
+        after = fresh.from_headers(req.headers)
+        entries = []
+        try:
+            for q in queries:
+                e = await self.store.get(keys.http_key(keys.normalize(req.scheme, req.host, req.port, req.path, q)))
+                if e is not None and e.status == 200 and not fresh.outdated(e, after):
+                    entries.append(e)
+            if not entries:
+                return None
+            body = crtsh_db.common_names([e.body for e in entries], name)
+        except Exception:  # noqa: BLE001 - whatever went wrong, crt.sh can still be asked
+            log.exception("crt.sh: could not answer %s from a stored wider search", name)
+            return None
+        req.asked = (source.name, entries[0].key)  # the use log: the same question as the wider search
+        return Answer(200, "OK", [("Content-Type", "application/json"), (HEADER, f"HIT; source={source.name}"),
+                                  ("X-Crtsh-Route", "a stored wider search"), ("Age", str(int(max(e.age for e in entries))))],
+                      body, "HIT")
 
     async def _earlier(self, source: Source, key: bytes):
         try:

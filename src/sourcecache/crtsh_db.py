@@ -64,6 +64,8 @@ MAX_IDLE = 30.0  # crt.sh drops idle guest connections; an older one is closed, 
 _IDENTITY = {
     # crt.sh's identity search for ?q= (domain names)
     "q": "cai.NAME_VALUE ILIKE ('%' || $1 || '%')",
+    # ?CN=: the subject's common name (Hypermass)
+    "CN": "cai.NAME_VALUE ILIKE ('%' || $1 || '%')\n                      AND cai.NAME_TYPE = '2.5.4.3'",
     # ?O=: organisationName attributes
     "O": "plainto_tsquery('certwatch', $1) @@ to_tsvector('certwatch', cai.NAME_VALUE)\n"
          "                      AND cai.NAME_TYPE = '2.5.4.10'",
@@ -202,7 +204,7 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
         return None  # a repeated parameter
     if set(params) == {"d"}:
         return ("cert", CERT_SQL, [params["d"]]) if params["d"].isdigit() else None
-    kinds = [k for k in ("q", "O") if k in params]
+    kinds = [k for k in ("q", "CN", "O") if k in params]
     if len(kinds) != 1 or params.get("output") != "json":
         return None
     kind = kinds[0]
@@ -217,7 +219,9 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
     if params.get("exclude", "expired") != "expired" or params.get("deduplicate", "Y") != "Y":
         return None
     value = params[kind].strip()
-    if kind == "q":
+    if kind == "CN" and "%" in value:
+        return None
+    if kind in ("q", "CN"):
         # crt.sh's front end searches "%.example.com" as "example.com" (same rows, checked live);
         # other % wildcards are left to the web API
         if value.startswith("%."):
@@ -232,6 +236,36 @@ def translate(path: str, query: str) -> tuple[str, str, list[str]] | None:
                             join=_DEDUP_JOIN if dedup else "", dedup=_DEDUP_WHERE if dedup else "",
                             limit=limit or WEB_LIMIT)
     return ("search", sql, [value])
+
+
+def wider(path: str, query: str) -> tuple[str, list[str]] | None:
+    """The searches whose answers hold everything this one asks for: (the domain, their queries). Hypermass
+    asks ``?CN=example.com``, domainfinder ``?q=example.com`` and ``?q=%.example.com`` with a row limit:
+    a certificate's common name is one of its identities, so theirs contain it. crt.sh's servers are not
+    equally up to date, so all that are stored count together."""
+    pairs = parse_qsl(query, keep_blank_values=True)
+    params = dict(pairs)
+    if path not in ("", "/") or len(params) != len(pairs) or params.get("output") != "json":
+        return None
+    if set(params) != {"CN", "output", "exclude"} or params["exclude"] != "expired":
+        return None
+    name = params["CN"].strip().lower()
+    if not _DOMAIN_PATTERN.match(name) or _HEXISH.match(name):
+        return None
+    return name, [f"exclude=expired{limit}&output=json&q={sub}{name}" for sub in ("", "%.") for limit in ("&limit=50000", "")]
+
+
+def common_names(bodies: list[bytes], name: str, now: float | None = None) -> bytes:
+    """The answer to ``?CN=name&exclude=expired`` out of wider answers: each certificate once, newest first."""
+    today = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() if now is None else now))
+    rows: dict = {}
+    for body in bodies:
+        for r in json.loads(body):
+            cn = str(r.get("common_name") or "")
+            if name in cn.lower() and str(r.get("not_after") or "") >= today:
+                rows[r.get("id")] = {k: v for k, v in r.items() if k != "common_name"} | {"name_value": cn}
+    out = sorted(rows.values(), key=lambda r: str(r.get("not_before") or ""), reverse=True)
+    return json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def with_limit(sql: str, limit: int) -> str:
