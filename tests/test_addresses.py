@@ -96,6 +96,40 @@ def test_starts_while_an_interface_has_no_address(tmp_path, upstream, addresses)
     run(t())
 
 
+def test_public_addresses_are_learned_once_the_interfaces_have_one(tmp_path, upstream, addresses, monkeypatch):
+    """Started before DHCP was done: the start-up check saw nothing, a later one fills it in."""
+    monkeypatch.setattr(outbound, "ADDRESS_WAIT", 0)
+    was, addresses["va"], addresses["vb"] = dict(addresses), None, None
+
+    async def t():
+        async with running(tmp_path, upstream, extra=_cfg(upstream, "va", "vb")) as (app, *_):
+            pool = app.pool
+            pool.config.public_ip_check_url = f"http://127.0.0.1:{upstream.port}/"
+            await pool.learn_public_ips()  # checks switched off: asks nothing
+            assert all(i.observed_public_ip is None for i in pool.ifaces)
+            pool.check_ips = True
+            await pool.learn_public_ips()  # still no address
+            assert all(i.observed_public_ip is None for i in pool.ifaces)
+            addresses.update(was)
+            await pool.learn_public_ips()
+            assert all(i.observed_public_ip for i in pool.ifaces)
+
+    run(t())
+
+
+def test_startup_waits_for_the_first_addresses(tmp_path, upstream, addresses, monkeypatch):
+    monkeypatch.setattr(outbound, "ADDRESS_WAIT", 5)
+    was, addresses["va"], addresses["vb"] = dict(addresses), None, None
+
+    async def t():
+        asyncio.get_running_loop().call_later(0.5, addresses.update, was)
+        async with running(tmp_path, upstream, extra=_cfg(upstream, "va", "vb")) as (app, c, *_):
+            assert all(i.up and i.client for i in app.pool.ifaces)
+            assert (await _get(c, "late")).status_code == 200
+
+    run(t())
+
+
 def test_an_interface_that_does_not_exist_still_stops_startup(tmp_path, upstream, addresses):
     async def t():
         async with running(tmp_path, upstream, extra=_cfg(upstream, "va", "typo")):

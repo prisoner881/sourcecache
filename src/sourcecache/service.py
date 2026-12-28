@@ -247,6 +247,7 @@ class CacheService:
             try:
                 await self.store.flush_hits()
                 await self._save_rdap_bases()
+                await self.pool.learn_public_ips()
                 await self.store.add_outcomes(self.pool.take_outcomes())
                 await self.store.set_last_use(self.pool.take_used())
                 if time.monotonic() >= next_prune:

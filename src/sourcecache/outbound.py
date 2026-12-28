@@ -222,6 +222,7 @@ class OutboundPool:
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self.web_hosts: set[str] = set()  # sites asked on the web port: not learned about (note)
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
+        self.check_ips = False  # set by start(): ask an echo service for each interface's public address
 
     # -- start-up ----------------------------------------------------------------------
     def _resolve(self, iface: Interface) -> OutIface:
@@ -278,12 +279,19 @@ class OutboundPool:
             self.ifaces = [self._resolve(i) for i in self.config.interfaces]
         else:
             self.ifaces = [OutIface("default", None, False, 1, None)]
+        if self.ifaces and not any(i.up for i in self.ifaces):  # the machine has just started: DHCP is not done
+            for _ in range(int(ADDRESS_WAIT)):
+                await asyncio.sleep(1)
+                self.refresh_addresses()
+                if all(i.up for i in self.ifaces):
+                    break
         for i in self.ifaces:
-            if i.up:
+            if i.up and i.client is None:
                 i.client = self._client(i)
         log.info("outbound interfaces: %s", ", ".join(
             f"{i.name}={i.address or ('no address' if i.follow else 'default route')}" for i in self.ifaces))
-        if check_public_ips and self.config.interfaces and self.config.public_ip_check_url:
+        self.check_ips = bool(check_public_ips and self.config.interfaces and self.config.public_ip_check_url)
+        if self.check_ips:
             problems = await self.check_public_ips()
             unknown = [p for p in problems if p.startswith(UNCHECKED)]
             real = [p for p in problems if not p.startswith(UNCHECKED)]
@@ -295,8 +303,23 @@ class OutboundPool:
             for p in problems:
                 log.warning("public IP check: %s", p)
 
-    async def check_public_ips(self) -> list[str]:
-        """Ask an echo service which public address each interface appears as."""
+    async def learn_public_ips(self) -> None:
+        """Ask for the public addresses still unknown: interfaces without an address at start-up, or an echo
+        service that did not answer then. Refusals and rotation are kept per public address."""
+        if not self.check_ips:
+            return
+        self.refresh_addresses()
+        missing = [i for i in self.ifaces if i.up and i.client is not None and i.observed_public_ip is None]
+        if not missing:
+            return
+        for p in await self.check_public_ips(missing):
+            log.warning("public IP check: %s", p)
+        n = sum(i.observed_public_ip is not None for i in missing)
+        if n:
+            log.info("public addresses learned for %d interface(s)", n)
+
+    async def check_public_ips(self, only: list[OutIface] | None = None) -> list[str]:
+        """Ask an echo service which public address each interface (or each of ``only``) appears as."""
         url = self.config.public_ip_check_url
         problems: list[str] = []
 
@@ -319,7 +342,7 @@ class OutboundPool:
             i.observed_public_ip = None
             problems.append(f"{UNCHECKED}{i.name}: {why} ({PUBLIC_IP_TRIES} tries)")
 
-        await asyncio.gather(*(one(i) for i in self.ifaces))
+        await asyncio.gather(*(one(i) for i in (self.ifaces if only is None else only)))
         seen: dict[str, str] = {}
         for i in self.ifaces:
             ip = i.observed_public_ip

@@ -299,6 +299,48 @@ def _entry(key=b"k" * 32, expires_in=60.0, body=b"x" * 5000, source="crtsh"):
                  now, now + expires_in)
 
 
+def test_lookups_are_answered_while_old_answers_are_pruned(tmp_path):
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite"), prune_batch=5).open()
+        try:
+            await st.put(_entry())
+            for n in range(200):
+                await st.put(_entry(key=n.to_bytes(32, "big"), expires_in=-100))
+            order = []
+            pruning = asyncio.create_task(st.prune())
+            pruning.add_done_callback(lambda _: order.append("pruned"))
+            await asyncio.sleep(0)
+            assert await st.get(b"k" * 32) is not None
+            order.append("answered")
+            assert await pruning == 200
+            await asyncio.sleep(0)
+            assert order == ["answered", "pruned"]
+            plan = await st._run(lambda: st._db.execute(
+                "EXPLAIN QUERY PLAN SELECT rowid FROM cache_entry WHERE source = 'a'"
+                " AND expires_at <= 1 LIMIT 5").fetchall())
+            assert "COVERING INDEX cache_entry_source_expires" in plan[0][-1]
+        finally:
+            await st.close()
+
+    asyncio.run(run())
+
+
+def test_prune_keeps_each_source_for_its_own_time(tmp_path):
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        try:
+            for n, src in enumerate(("crtsh", "doh")):
+                e = _entry(key=bytes([n]) * 32, expires_in=-50)
+                e.source = src
+                await st.put(e)
+            assert await st.prune(keep_expired=100, keep_by_source={"doh": 10}) == 1
+            assert set(await st.stats()) == {"crtsh"}
+        finally:
+            await st.close()
+
+    asyncio.run(run())
+
+
 def test_store_roundtrip_expiry_prune_purge(tmp_path):
     async def run():
         st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()

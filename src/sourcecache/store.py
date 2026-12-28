@@ -42,7 +42,10 @@ CREATE TABLE IF NOT EXISTS cache_entry (
     last_hit_at REAL
 );
 CREATE INDEX IF NOT EXISTS cache_entry_expires ON cache_entry (expires_at);
-CREATE INDEX IF NOT EXISTS cache_entry_source ON cache_entry (source);
+-- by source, then expiry: pruning reads only the index (a row's expiry lies behind its body, and reading
+-- hundreds of thousands of them from a cold disk took minutes)
+CREATE INDEX IF NOT EXISTS cache_entry_source_expires ON cache_entry (source, expires_at);
+DROP INDEX IF EXISTS cache_entry_source;
 CREATE INDEX IF NOT EXISTS cache_entry_host ON cache_entry (host);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -62,6 +65,7 @@ CREATE TABLE IF NOT EXISTS rate_limit_event (
 );
 CREATE INDEX IF NOT EXISTS rate_limit_event_at ON rate_limit_event (at);
 CREATE INDEX IF NOT EXISTS rate_limit_event_host ON rate_limit_event (host, public_ip);
+CREATE INDEX IF NOT EXISTS rate_limit_event_rest ON rate_limit_event (at, host, status) WHERE kind = 'host_backoff';
 
 -- when each host is expected to accept requests again from each public IP
 CREATE TABLE IF NOT EXISTS availability (
@@ -170,7 +174,7 @@ class SQLiteStore:
     """SQLite in WAL mode. All access runs on one worker thread, off the event loop."""
 
     path: str
-    prune_batch: int = 2000
+    prune_batch: int = 200
     _pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, thread_name_prefix="sqlite"))
     _db: sqlite3.Connection | None = None
     _hits: dict[bytes, int] = field(default_factory=dict)
@@ -242,34 +246,43 @@ class SQLiteStore:
         to stand in for failed lookups; ``keep_by_source`` sets another time for some sources), in batches so
         readers are not blocked for long."""
         now = time.time() if now is None else now
-        events_before = now
         own = dict(keep_by_source or {})
 
-        def d() -> int:
-            db = self._conn()
-            total = 0
-            rules = [(f" AND source = ?", (name,), now - keep) for name, keep in own.items()]
-            others = ",".join("?" * len(own))
-            rules.append((f" AND source NOT IN ({others})" if own else "", tuple(own), now - keep_expired))
-            for where, args, before in rules:
-                while True:
-                    cur = db.execute(
-                        "DELETE FROM cache_entry WHERE rowid IN"
-                        f" (SELECT rowid FROM cache_entry WHERE expires_at <= ?{where} LIMIT ?)",
-                        (before, *args, self.prune_batch))
-                    total += cur.rowcount
-                    if cur.rowcount < self.prune_batch:
-                        break
-            db.execute("DELETE FROM rate_limit_event WHERE at < ?", (events_before - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM availability WHERE available_at < ?", (events_before - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM outcome WHERE slot < ?", (events_before - EVENT_DAYS * 86400,))
-            db.execute("DELETE FROM last_use WHERE at < ?", (events_before - EVENT_DAYS * 86400,))
-            if total:
-                db.execute("PRAGMA wal_checkpoint(PASSIVE)")
-                db.execute("PRAGMA incremental_vacuum")
-            return total
+        def sources() -> list[str]:  # one index step per source, not a read of every entry
+            db, found, last = self._conn(), [], ""
+            while (row := db.execute("SELECT source FROM cache_entry WHERE source > ? ORDER BY source LIMIT 1",
+                                     (last,)).fetchone()):
+                last = row[0]
+                found.append(last)
+            return found
 
-        return await self._run(d)
+        def batch(source: str, before: float) -> int:
+            return self._conn().execute(
+                "DELETE FROM cache_entry WHERE rowid IN"
+                " (SELECT rowid FROM cache_entry WHERE source = ? AND expires_at <= ? LIMIT ?)",
+                (source, before, self.prune_batch)).rowcount
+
+        def old_events(sql: str) -> None:
+            self._conn().execute(sql, (now - EVENT_DAYS * 86400,))
+
+        def tidy() -> None:
+            self._conn().execute("PRAGMA wal_checkpoint(PASSIVE)")
+            self._conn().execute("PRAGMA incremental_vacuum")
+
+        # each step is a turn of its own on the database thread, so lookups get theirs in between
+        total = 0
+        for source in await self._run(sources):
+            while True:
+                n = await self._run(batch, source, now - own.get(source, keep_expired))
+                total += n
+                if n < self.prune_batch:
+                    break
+        for sql in ("DELETE FROM rate_limit_event WHERE at < ?", "DELETE FROM availability WHERE available_at < ?",
+                    "DELETE FROM outcome WHERE slot < ?", "DELETE FROM last_use WHERE at < ?"):
+            await self._run(old_events, sql)
+        if total:
+            await self._run(tidy)
+        return total
 
     async def purge(self, *, source: str | None = None, host: str | None = None,
                     key: bytes | None = None, everything: bool = False) -> int:

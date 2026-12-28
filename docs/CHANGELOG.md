@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.19.1 — 2026-12-28
+
+- **Answers at once after a machine restart.** After a reboot sourcecache accepted connections but answered nothing for about four minutes: its first cleanup of expired answers read hundreds of thousands of rows from a cold disk, in one piece, while every lookup waited. The cleanup now finds its rows in an index alone (`source, expires_at`, replacing the one on `source`; built once at the first start) and works in small steps with lookups in between.
+- **Public addresses are learned when the interfaces get one.** Started before DHCP was done, sourcecache never learned its public IPs until the next restart, so refusals and rotation were kept per interface name instead. It now waits up to 15 seconds for the first addresses at start-up, and asks for any still unknown every minute.
+
 ## 0.19.0 — 2026-12-27
 
 - **grep.app through its official interface for programs.** The website's own search address (`grep.app/api/search`), the only one configured until now, turns every program away with a browser check, whatever its IP: 23 requests recorded, no answer. grep.app offers programs a separate endpoint, `mcp.grep.app` (MCP over HTTP, no key), which answers. It is now the source `grepapp_mcp`: searches are POSTs, cached for a day by their body. It reports every failure, its own rate limit included, inside a 200 answer; those are recognized and never cached. It gives at most 10 results per search, without further pages.
