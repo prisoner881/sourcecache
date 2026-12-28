@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.20.2 — 2026-12-28
+
+- **Grep.App rests 2 minutes, not 30, after "Too many requests".** Its limit looks like the service's own load, not one address's: two public addresses were refused within 0.2 s. Half an hour's rest cost most of a Hypermass enumeration. New per-source setting `host_backoff`.
+- The log names the question when the system's resolver does not answer it.
+- `dnsrepo` is gone: the site moved to dnsarchive.net, its API is for paid plans only, and Hypermass 1.2.2 no longer asks it.
+
 ## 0.20.1 — 2026-12-28
 
 - Only the sources Hypermass uses in its current configuration (owner): `wayback`, `duckduckgo`, `ask` and `public_dns`, added in 0.20.0, are gone again, because Hypermass does not load those plugins. 0.20.0 never ran.

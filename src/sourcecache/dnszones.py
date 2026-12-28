@@ -526,7 +526,8 @@ class DnsServer:
             return self._no_answer(query, e)
 
     def _no_answer(self, query: dns.message.Message | None, why: Exception) -> bytes | None:
-        log.info("the resolver %s:%d did not answer: %s", *self.forward, type(why).__name__)
+        asked = " ".join(f"{q.name.to_text(True)} {dns.rdatatype.to_text(q.rdtype)}" for q in query.question) if query else "?"
+        log.info("the resolver %s:%d did not answer %s: %s", *self.forward, asked, type(why).__name__)
         if query is None:
             return None
         reply = dns.message.make_response(query, recursion_available=True)

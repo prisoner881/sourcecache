@@ -359,6 +359,7 @@ class CacheService:
                                             not_found=source.negative_status if source else (),
                                             stall=source.stall if source else None,
                                             max_tries=source.max_tries if source else None,
+                                            host_backoff=source.host_backoff if source else None,
                                             **self._web_options(source))
             except UpstreamError as e:
                 mm.errors += 1
@@ -507,6 +508,7 @@ class CacheService:
                                                       not_found=source.negative_status if source else (),
                                                       stall=source.stall if source else None,
                                                       max_tries=source.max_tries if source else None,
+                                                      host_backoff=source.host_backoff if source else None,
                                                       **self._web_options(source))
         await self._maybe_store(source, key, req, r)
         return _Fetched(r.status, r.reason, r.headers, r.body)

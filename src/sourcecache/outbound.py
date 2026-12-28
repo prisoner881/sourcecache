@@ -512,7 +512,7 @@ class OutboundPool:
                       not_found: tuple[int, ...] = (), stall: float | None = None, max_body: int | None = None,
                       connect_tries: int | None = None,
                       timeout: tuple[float, float] | None = None,
-                      max_tries: int | None = None) -> UpstreamResponse:
+                      max_tries: int | None = None, host_backoff: float | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
@@ -521,7 +521,8 @@ class OutboundPool:
         at most; the last one may take the full read timeout. Everyone waiting for the same question would
         otherwise hang on one stuck connection.
         ``max_body``, ``connect_tries``, ``timeout`` (connect, answer): the web port's own limits; the
-        defaults are cache.max_body, four interfaces before a host counts as down, and the outbound timeouts."""
+        defaults are cache.max_body, four interfaces before a host counts as down, and the outbound timeouts.
+        ``host_backoff``: the source's own first host-wide rest, when it states no waiting time."""
         host = (urlsplit(url).hostname or "").lower()
         down_after = connect_tries or UNREACHABLE_TRIES
         if source == WEB_SOURCE and len(self.web_hosts) < 500_000:
@@ -553,7 +554,7 @@ class OutboundPool:
                 rot["refused_everywhere"] += 1
                 log.info("%s: refused on every interface tried (%d: %s)", host, len(tried), ", ".join(sorted(tried)))
                 if last_429 is not None:  # real refusals, not only connection failures: the host rests everywhere
-                    first = None if None in stated_waits else max(stated_waits, default=None)
+                    first = host_backoff if None in stated_waits else max(stated_waits, default=host_backoff)
                     self.back_off_host(host, source, first=first)
                     return last_429
                 raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error

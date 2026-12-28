@@ -101,6 +101,7 @@ class Source:
     reject_body: list[re.Pattern] = field(default_factory=list)  # 2xx bodies that are really errors
     rate_limit_body: list[re.Pattern] = field(default_factory=list)  # bodies that mean "quota spent for this IP"
     rate_limit_cooldown: float | None = None  # rest per interface after one; None: Retry-After or default_cooldown
+    host_backoff: float | None = None  # first host-wide rest after a refusal everywhere; None: outbound.host_backoff
     rate_limit_status: tuple[int, ...] = ()  # statuses that mean "this IP is refused" (403 for scraped sites)
     rate_limit_home_redirect: bool = False  # a redirect to the site's home page means "this IP is refused"
     rate_limit_reset_utc: tuple[int, int] | None = None  # a daily quota's reset (UTC): rest until then
@@ -325,6 +326,8 @@ def _parse_source(raw: dict, default_limits: Limits, max_ttl: float) -> Source:
         rate_limit_home_redirect=bool(raw.get("rate_limit_home_redirect", False)),
         rate_limit_reset_utc=reset,
         rate_limit_cooldown=None if rl_cool is None else duration(rl_cool, f"source {name}: rate_limit_cooldown"),
+        host_backoff=None if raw.get("host_backoff") is None else duration(
+            raw["host_backoff"], f"source {name}: host_backoff"),
         cache_post=bool(raw.get("cache_post", False)),
         honor_no_store=bool(raw.get("honor_no_store", False)),
         min_ttl=min_ttl,

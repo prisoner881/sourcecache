@@ -133,6 +133,19 @@ def test_tries_are_capped_and_a_refusing_host_rests_everywhere(tmp_path, upstrea
     run(t())
 
 
+def test_a_source_can_set_its_own_first_host_wide_rest(tmp_path, upstream):
+    extra = _backoff_cfg(upstream, max_tries=2, host_backoff="30m")
+    extra["sources"][0]["host_backoff"] = "2m"
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            assert (await c.get(f"https://crt.sh/?q=own&output=json&{ALL3}")).status_code == 403
+            rests = (await app.service.stats())["resting"]["crt.sh"]
+            assert len(rests) == 3 and all(110 < v <= 120 for v in rests.values())
+
+    run(t())
+
+
 def test_host_backoff_doubles_survives_restarts_and_resets_on_success(tmp_path, upstream):
     extra = _backoff_cfg(upstream, max_tries=3, host_backoff="30m")
 
