@@ -107,14 +107,16 @@ class AdminServer:
                           for st in snap.statistics("lineno")[:25]]
         return out
 
-    def _discover(self) -> dict:
+    def _discover(self, name: str = "") -> dict:
         """What a tool needs to use sourcecache with no settings of its own: where its ports are, the
-        CA certificate to trust, and how to ask for fresh data (see fresh.py)."""
-        from . import __version__, fresh
+        CA certificate to trust, and how to ask for fresh data (see fresh.py). With a name
+        (``?as=dnschecker``) the addresses carry it, for the use log."""
+        from . import __version__, fresh, uselog
 
         def url(hp):
-            return f"http://{hp[0]}:{hp[1]}" if hp else None
+            return f"http://{who}{hp[0]}:{hp[1]}" if hp else None
         c = self.config
+        who = f"{name}@" if uselog.NAME.fullmatch(name) else ""
         return {
             "version": __version__,
             "proxy": url(c.proxy_listen),
@@ -130,7 +132,7 @@ class AdminServer:
         if path == "/healthz":
             return await httpio.simple(writer, 200, "ok\n")
         if path == "/discover" and head.method == "GET":  # no token: nothing secret, and tools need it first
-            body = json.dumps(self._discover(), indent=2) + "\n"
+            body = json.dumps(self._discover(q.get("as", "")), indent=2) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")
         if not self._authorized(head):
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])

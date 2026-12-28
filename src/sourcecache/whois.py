@@ -115,6 +115,11 @@ class WhoisServer:
                 pass
 
     async def answer(self, server: str, raw: bytes, after: float | None = None) -> bytes:
+        body, key, state = await self._answer(server, raw, after)
+        self.service.uses.add(SOURCE, server, key, state)
+        return body
+
+    async def _answer(self, server: str, raw: bytes, after: float | None) -> tuple[bytes, bytes, str]:
         query = raw.decode("utf-8", "replace")
         key = keys.whois_key(server, query)
         mm = self.service.m(SOURCE)
@@ -129,19 +134,20 @@ class WhoisServer:
             entry = None
         if entry is not None:
             mm.hits += 1
-            return entry.body
+            return entry.body, key, "HIT"
         try:
-            body, _ = await self.service.coalesce(key, mm, lambda: self._fill(server, query, raw, key))
+            body, shared = await self.service.coalesce(key, mm, lambda: self._fill(server, query, raw, key))
         except _Limited as e:  # every interface tried was turned away: an earlier real answer beats that text
-            return await self._stale(key, server, "rate limited") or e.reply
+            stale = await self._stale(key, server, "rate limited")
+            return stale or e.reply, key, "STALE" if stale else "ERROR"
         except UpstreamError as e:
             stale = await self._stale(key, server, str(e))
             if stale is not None:
-                return stale
+                return stale, key, "STALE"
             mm.errors += 1
             log.info("WHOIS %s: no answer: %s", server, e)
-            return b""
-        return body
+            return b"", key, "ERROR"
+        return body, key, "SHARED" if shared else "MISS"
 
     async def _stale(self, key: bytes, server: str, why: str) -> bytes | None:
         try:

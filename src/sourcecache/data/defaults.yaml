@@ -20,6 +20,7 @@ listen:
   # tls: 127.0.0.1:443      # direct TLS for hostname overrides (/etc/hosts, hostAliases); host from SNI
   # web: 127.0.0.1:3129     # the web port: any site's pages (domainfinder, structurefinder, mailchecker,
                             # dnschecker); never hypermass's active traffic, which has its own egress
+  # use_log: uses.jsonl     # which tool asked what, for tools that name themselves (/discover?as=NAME)
 
 ca:
   cert: ca/sourcecache-ca.pem

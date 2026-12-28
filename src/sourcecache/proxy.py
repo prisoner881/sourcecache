@@ -22,7 +22,7 @@ import re
 import ssl
 from urllib.parse import urlsplit
 
-from . import fresh, httpio
+from . import fresh, httpio, uselog
 from .certs import Authority
 from .config import Config
 from .service import CacheService, ClientRequest
@@ -95,6 +95,7 @@ class ProxyServer:
             head = await httpio.read_head(reader)
             if head is None:
                 return
+            uselog.CALLER.set(uselog.caller(head.header("proxy-authorization")))
             if head.method == "CONNECT":
                 await self._connect(head, reader, writer, lane)
             elif head.target.lower().startswith("http://"):

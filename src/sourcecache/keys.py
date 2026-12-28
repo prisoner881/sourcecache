@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, quote, urlencode
 # Requests carrying any of these are forwarded but never cached: the answer may
 # depend on the caller's credentials, and a key must never end up in the cache.
 CREDENTIAL_HEADERS = frozenset({
-    "authorization", "proxy-authorization", "cookie",
+    "authorization", "cookie",  # not proxy-authorization: that one is for sourcecache (a tool's name, uselog.py)
     "x-api-key", "x-apikey", "apikey", "api-key", "api_key", "x-auth-token", "x-key",
 })
 CREDENTIAL_PARAMS = frozenset({

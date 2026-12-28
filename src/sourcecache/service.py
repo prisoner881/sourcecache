@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl
 
 import dns.message
 
-from . import fresh, learn, keys, rdapbases, ttl as ttlmod, validate
+from . import fresh, learn, keys, uselog, rdapbases, ttl as ttlmod, validate
 from .config import Config, Source, keep_by_source, keep_expired
 from .dnszones import DnsZones
 from . import crtsh_db
@@ -122,6 +122,7 @@ class ClientRequest:
     headers: list[tuple[str, str]]
     body: bytes = b""
     lane: str = "source"  # "web": from the web port (any site's pages)
+    asked: tuple[str, bytes | None] = ("", None)  # source and cache key, once known (for the use log)
 
     @property
     def url(self) -> str:
@@ -187,6 +188,7 @@ class CacheService:
         self.pool = pool
         self.metrics: dict[str, SourceMetrics] = {}
         self.crtsh = CrtshDatabase(pool)
+        self.uses = uselog.UseLog(config.use_log)
         self.zones = DnsZones(config, self, pool)
         self._inflight: dict[bytes, asyncio.Task] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -293,6 +295,7 @@ class CacheService:
         except Exception:  # noqa: BLE001 - shutting down; saved every minute anyway
             pass
         await self.crtsh.close()
+        self.uses.close()
 
     # -- coalescing --------------------------------------------------------------------
     async def coalesce(self, key: bytes, metrics: SourceMetrics, factory) -> tuple[object, bool]:
@@ -343,7 +346,9 @@ class CacheService:
 
     async def handle(self, req: ClientRequest) -> Answer:
         try:
-            return await self._handle(req)
+            ans = await self._handle(req)
+            self.uses.add(req.asked[0], req.host, req.asked[1], ans.cache)
+            return ans
         except Exception as e:  # noqa: BLE001 - a bug here must not look like a dead connection to the tool
             log.exception("%s %s failed", req.method, req.host)
             return _error(UpstreamError(f"internal error ({type(e).__name__})", 500))
@@ -356,6 +361,7 @@ class CacheService:
         mm = self.m(name)
         mm.requests += 1
         key = self._cache_key(source, req) if source else None
+        req.asked = (name, key)
 
         if key is None:
             mm.bypass += 1

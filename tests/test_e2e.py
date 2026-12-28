@@ -576,6 +576,35 @@ def test_a_stalled_request_is_sent_again_from_another_interface(tmp_path, upstre
     run(t())
 
 
+def test_the_use_log_names_the_tool_and_how_it_was_answered(tmp_path, upstream):
+    log = tmp_path / "uses.jsonl"
+
+    async def t():
+        import json
+        async with running(tmp_path, upstream) as (app, c, ports, ctx):
+            app.service.uses._path = log
+            async with httpx.AsyncClient() as a:
+                d = (await a.get(f"http://127.0.0.1:{ports['admin']}/discover?as=toolone")).json()
+                assert d["proxy"] == f"http://toolone@127.0.0.1:{ports['proxy']}"
+                assert d["web"] == f"http://toolone@127.0.0.1:{ports['web']}"
+                odd = (await a.get(f"http://127.0.0.1:{ports['admin']}/discover?as=a%40b%3Ac")).json()
+                assert odd["proxy"] == f"http://127.0.0.1:{ports['proxy']}"  # not a name: left out
+            await c.get("https://crt.sh/?q=who&output=json")  # no name: not logged
+            assert not log.exists()
+            for name in ("toolone", "tooltwo:secret"):
+                async with httpx.AsyncClient(proxy=f"http://{name}@127.0.0.1:{ports['proxy']}", verify=ctx) as p:
+                    await p.get("https://crt.sh/?q=uses&output=json")
+                    r = await p.get("http://www.sitedossier.com/parentdomain/x.test")  # plain HTTP: still cached
+                    assert "BYPASS" not in r.headers["x-source-cache"]
+            rows = [json.loads(x) for x in log.read_text().splitlines()]
+            assert [(x["tool"], x["source"], x["state"]) for x in rows] == [
+                ("toolone", "crtsh", "MISS"), ("toolone", "sitedossier", "MISS"),
+                ("tooltwo", "crtsh", "HIT"), ("tooltwo", "sitedossier", "HIT")]
+            assert rows[0]["key"] == rows[2]["key"] and "secret" not in log.read_text() and "uses&" not in log.read_text()
+
+    run(t())
+
+
 def test_admin_endpoint(tmp_path, upstream):
     async def t():
         async with running(tmp_path, upstream, extra={"admin": {"token": "tok"}}) as (app, c, ports, _):

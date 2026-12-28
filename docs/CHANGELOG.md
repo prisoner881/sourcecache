@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.21.0 — 2026-12-28
+
+- **Which tool asked what** (`listen.use_log`, off by default): one JSON line per request of a tool that names itself, with the time, tool, source, host, a short key of the question and how it was answered. It shows which answers one tool's request saved another. A tool names itself with the user part of the proxy address, which `/discover?as=NAME` hands out. Requests without a name are not logged; the question itself is not kept.
+
 ## 0.20.3 — 2026-12-28
 
 - **A normal answer no longer carries `Retry-After`.** Cert Spotter ends every list with "ask this again in an hour"; Hypermass took that for a limit and held back every other domain of the enumeration, and a cached answer repeated it for a day. Refusals keep the header.

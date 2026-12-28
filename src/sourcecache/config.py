@@ -169,6 +169,7 @@ class DnsZone:
 @dataclass
 class Config:
     proxy_listen: tuple[str, int] | None = ("127.0.0.1", 3128)
+    use_log: Path | None = None  # who asked what, for tools that name themselves (uselog.py); None = off
     web_listen: tuple[str, int] | None = None  # the web port: any site's pages, for the tools that fetch them
     tls_listen: tuple[str, int] | None = None
     admin_listen: tuple[str, int] | None = ("127.0.0.1", 8099)
@@ -384,6 +385,7 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.proxy_listen = host_port(listen["proxy"]) if listen.get("proxy") else None
     c.tls_listen = host_port(listen["tls"]) if listen.get("tls") else None
     c.web_listen = host_port(listen["web"]) if listen.get("web") else None
+    c.use_log = Path(str(raw_use)).expanduser() if (raw_use := listen.get("use_log")) else None
     c.admin_listen = host_port(listen["admin"]) if listen.get("admin") else None
     c.admin_token = (merged.get("admin", {}) or {}).get("token") or None
 
