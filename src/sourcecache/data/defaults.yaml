@@ -355,37 +355,12 @@ sources:
     validate: json
     limits: {concurrency: 2, interval: 0s}
 
-  # Sites that turn a program away do so on purpose: not tried again from other addresses (max_tries: 1).
-  - name: wayback                     # hypermass (the Wayback Machine's index)
-    hosts: [web.archive.org]
-    paths: ['/cdx/*']
-    ttl: 7d
-    validate: json
-    max_tries: 1
-    limits: {concurrency: 1, interval: 5s}
-  - name: duckduckgo                  # hypermass (scrape)
-    hosts: [html.duckduckgo.com]
-    ttl: 1d
-    reject_body: ['(?i)anomaly']      # its check for programs, sent with status 200 or 202
-    rate_limit_body: ['(?i)anomaly-modal']
-    max_tries: 1
-    limits: {concurrency: 1, interval: 2s}
-  - name: ask                         # hypermass (its "Bing" plugin asks ask.com)
-    hosts: [www.ask.com]
-    ttl: 1d
-    max_tries: 1
-    limits: {concurrency: 1, interval: 2s}
   - name: dnsrepo                     # hypermass (scrape, or apikey in the query)
     hosts: [dnsrepo.noc.org]
     ttl: 1d
     key_params: [apikey]
     max_tries: 1
     limits: {concurrency: 1, interval: 10s}
-  - name: public_dns                  # hypermass (list of public resolvers)
-    hosts: [public-dns.info]
-    ttl: 1d
-    max_tries: 1
-    limits: {concurrency: 1, interval: 1s}
 
   # ---------------------------------------------------------------- organisation data
   - name: sec_archives                # structurefinder, domainfinder: filed documents never change

@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.20.1 — 2026-12-28
+
+- Only the sources Hypermass uses in its current configuration (owner): `wayback`, `duckduckgo`, `ask` and `public_dns`, added in 0.20.0, are gone again, because Hypermass does not load those plugins. 0.20.0 never ran.
+
 ## 0.20.0 — 2026-12-28
 
 - **The rest of Hypermass's sources.** New: `alienvault`, `urlscan`, `dnsdumpster`, `zetalytics` and `prospeo` (with keys, which go upstream but never into the cache), and `wayback`, `duckduckgo`, `ask`, `dnsrepo` and `public_dns`. Until now the proxy refused these hosts, so a Hypermass engine pointed at sourcecache would have lost them. None is asked again from another address after a refusal: a key's quota is the key's, and a site that turns programs away does so on purpose.

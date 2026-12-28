@@ -780,16 +780,15 @@ def test_hypermass_sources_with_keys_keep_them_out_of_the_cache():
         ("zonecruncher.com", "/api/v1/subdomains", "q=example.com&token=SECRET&tsfield=last_seen&start=17", [], "zetalytics"),
         ("api.prospeo.io", "/search-person", "", [("X-KEY", "k")], "prospeo"),
         ("api.prospeo.io", "/account-information", "", [("X-KEY", "k")], "prospeo_account"),
-        ("web.archive.org", "/cdx/search/cdx", "url=*.example.com/*", [], "wayback"),
-        ("html.duckduckgo.com", "/html/", "q=site:example.com", [], "duckduckgo"),
-        ("www.ask.com", "/web", "q=site:example.com", [], "ask"),
         ("dnsrepo.noc.org", "/", "domain=example.com", [], "dnsrepo"),
-        ("public-dns.info", "/nameservers-all.csv", "", [], "public_dns"),
     ):
         src = cfg.source_for(host, path)
         assert src is not None and src.name == name and src.max_tries == 1
         assert not keys.has_credentials(headers, query, src.key_headers, src.key_params)
         assert "SECRET" not in keys.strip_params(query, src.key_params)
+    # not loaded by hypermass: refused by the proxy, like any other unknown host
+    for host in ("web.archive.org", "html.duckduckgo.com", "www.ask.com", "public-dns.info"):
+        assert cfg.source_for(host, "/") is None
     zeta = cfg.source_for("zonecruncher.com", "/api/v1/subdomains")
     a, b = (keys.strip_params(f"q=example.com&token=x&tsfield=last_seen&start={n}", zeta.key_params) for n in (1, 2))
     assert a == b and "example.com" in a  # its start time moves every second

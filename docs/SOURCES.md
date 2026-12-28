@@ -51,11 +51,7 @@ SF = structurefinder, DF = domainfinder, DC = dnschecker, MC = mailchecker, HM =
 | hypermass | RapidDNS | rapiddns.io | `rapiddns` |
 | hypermass | SiteDossier (plain HTTP) | www.sitedossier.com | `sitedossier` |
 | hypermass | IPVerse ASN prefix lists | raw.githubusercontent.com/ipverse | `ipverse` |
-| hypermass | Wayback Machine index | web.archive.org/cdx | `wayback` |
-| hypermass | DuckDuckGo (scrape; turned a program away on 28 Dec 2026) | html.duckduckgo.com | `duckduckgo` |
-| hypermass | Ask.com ("Bing" plugin; its search page answered 404 on 28 Dec 2026) | www.ask.com | `ask` |
 | hypermass | DNSRepo (moved to dnsarchive.net by 28 Dec 2026) | dnsrepo.noc.org | `dnsrepo` |
-| hypermass | Public resolver list | public-dns.info | `public_dns` |
 | hypermass | AlienVault OTX, URLScan, DNSDumpster, Zetalytics, Prospeo (keys stripped) | their API hosts | `alienvault`, `urlscan`, `dnsdumpster`, `zetalytics`, `prospeo`, `prospeo_account` |
 
 ## DNS sources
