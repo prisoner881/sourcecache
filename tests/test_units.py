@@ -804,3 +804,31 @@ def test_key_id_tells_keys_apart_and_never_shows_them():
     p = ("token", "start")
     assert key_id([], "token=t&start=1&q=a", key_params=p) == key_id([], "token=t&start=2&q=b", key_params=p) is not None
     assert key_id([], "", b'{"apiKey": "k", "q": "a"}', key_json=("apiKey",)) == key_id([], "", b'{"q": "b", "apiKey": "k"}', key_json=("apiKey",))
+
+
+TERMS = ("\r\nTerms of Use: Queries to the Whois services are throttled. If too many queries are received from a single IP "
+         "address within a specified time, the service will begin to reject further queries.\r\n")
+
+
+@pytest.mark.parametrize("query, reply, limited", [
+    # answers whose terms of use mention query limits
+    ("nic.io", "Domain Name: nic.io\r\nCreation Date: 2003-09-15T11:13:53Z\r\n" + TERMS, False),
+    ("domain NIC.IO", "Domain Name: nic.io\r\nCreation Date: 2003-09-15T11:13:53Z\r\n" + TERMS, False),
+    ("bbc.co.uk", "\r\n    Domain name:\r\n        bbc.co.uk\r\n\r\n    Relevant dates:\r\n"
+                  "        Registered on: before Aug-1996\r\n        Expiry date:  13-Dec-2034\r\n\r\n"
+                  "exceeding query rate or volume limits\r\n", False),
+    ("free.io", "Domain not found.\r\n>>> Last update of WHOIS database: 2026-12-29T01:42:13Z <<<\r\n" + TERMS, False),
+    ("free.co.uk", '\r\n    No match for "free.co.uk".\r\n\r\nexceeding query rate or volume limits\r\n', False),
+    # refusals, also those that repeat the question or carry a date
+    ("nic.io", "Too many queries. Try again later.\r\n", True),
+    ("nic.io", TERMS, True),
+    ("nic.io", "Domain Name: nic.io\r\nQuery rate limit exceeded.\r\n", True),
+    ("nic.io", "2026-12-29 01:42: quota exceeded for nic.io, access restricted\r\n", True),
+    ("nic.io", "Query rate limit exceeded.\r\nNo match for nic.io\r\n", True),
+    ("nic.io", "Domain Name: other.io\r\nCreation Date: 2003-09-15T11:13:53Z\r\n" + TERMS, True),
+])
+def test_whois_answers_are_told_from_refusals(query, reply, limited):
+    from sourcecache.whois import WhoisServer
+
+    w = WhoisServer(config.load(None), None, None)
+    assert w._rate_limited(reply, query) is limited

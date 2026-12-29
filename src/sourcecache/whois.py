@@ -14,7 +14,8 @@ failed direct connection would: a made-up text could be taken for a reply.
 
 Replies that match ``whois.rate_limit_patterns`` count as HTTP 429: that
 interface rests for the server and the query moves to another interface; they
-are never stored. Replies matching ``whois.no_match_patterns`` are stored for
+are never stored. A reply that holds an answer is not one of them, whatever its
+terms of use say about "too many queries" (see ``_answers``). Replies matching ``whois.no_match_patterns`` are stored for
 ``whois.negative_ttl`` only.
 """
 
@@ -39,6 +40,8 @@ MAX_QUERY = 4096
 MAX_REPLY = 4 * 2**20
 NO_SUCH_HOST_FOR = 600.0  # a server name that does not exist is not asked again for ten minutes
 _NO_SUCH_NAME = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
+# a registration's event with its date: "Creation Date: 2003-09-15T...", "Registered on: 01-Aug-1996"
+_DATED = re.compile(r"(?im)^[ \t]*[^:\n]*(?:creat|regist|expir|renew|updat|chang|modif)[^:\n]*:.*\b(?:19|20)\d\d\b")
 UNREACHABLE_TRIES = 3  # a server that answers none of three interfaces is down; more would only take longer
 
 
@@ -161,8 +164,20 @@ class WhoisServer:
         log.info("WHOIS %s: %s; answering with the copy from %.1f days ago", server, why, entry.age / 86400)
         return entry.body
 
-    def _rate_limited(self, text: str) -> bool:
-        return any(p.search(text) for p in self._rate)
+    def _rate_limited(self, text: str, query: str) -> bool:
+        found = [m.start() for p in self._rate if (m := p.search(text))]
+        return bool(found) and not self._answers(text, query, min(found))
+
+    def _answers(self, text: str, query: str, before: int) -> bool:
+        """Whether a reply with rate-limit wording at ``before`` still answers the query. Many registries' terms
+        of use, printed under every answer, mention query limits. An answer says "not found" ahead of that wording,
+        or holds the record of the domain asked about: its name in a domain field, and a dated event."""
+        if any(m.start() < before for p in self._nomatch if (m := p.search(text))):
+            return True
+        words = query.split()
+        name = re.escape(words[-1].strip(".=\"'").lower()) if words else ""
+        return bool(name and re.search(rf"(?im)^[ \t]*domain(?:[ _]?name)?[ \t.]*:\s*{name}\.?[ \t]*\r?$", text)
+                    and _DATED.search(text))
 
     async def _fill(self, server: str, query: str, raw: bytes, key: bytes) -> bytes:
         mm = self.service.m(SOURCE)
@@ -208,7 +223,7 @@ class WhoisServer:
             if not reply.strip():  # the server closed without a word: a failure, never stored
                 mm.not_stored["empty reply"] += 1
                 raise UpstreamError(f"{server}: empty reply")
-            if self._rate_limited(text):
+            if self._rate_limited(text, query):
                 iface.rate_limited += 1
                 stated, where = retry_time.from_body(reply, time.time())
                 wait = stated if stated is not None else self.config.default_cooldown
