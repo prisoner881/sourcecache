@@ -365,16 +365,42 @@ def test_total_interval_spaces_requests_over_all_interfaces(tmp_path, upstream):
     run(t())
 
 
-def test_a_refused_key_is_not_tried_from_other_addresses(tmp_path, upstream):
+REFUSE_ALL = "ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3"
+
+
+def test_a_key_has_its_own_quota_whatever_the_address(tmp_path, upstream):
+    """A keyed request goes out from one address and stops at the first refusal; the key rests, while
+    requests without it (and with another key) are still sent, spread over all addresses."""
     extra = _cfg(upstream, key_headers=["authorization"])
+    key = {"Authorization": "Bearer k1"}
 
     async def t():
         async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
-            r = await c.get(f"https://crt.sh/?q=keyed&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3", headers={"Authorization": "Bearer k"})
-            assert r.status_code == 429 and upstream.count("q=keyed") == 1  # the key's quota: one try
-        async with running(tmp_path / "b", upstream, extra=extra) as (app, c, *_):
-            r = await c.get(f"https://crt.sh/?q=open&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3")
-            assert r.status_code == 429 and upstream.count("q=open") == 3  # no key: every address
+            for n in range(4):
+                assert (await c.get(f"https://crt.sh/?q=k{n}&output=json&lane=1", headers=key)).status_code == 200
+            assert len(upstream.addresses("lane=1")) == 1  # one key, one address
+            r = await c.get(f"https://crt.sh/?q=over&output=json&{REFUSE_ALL}", headers=key)
+            assert r.status_code == 429 and upstream.count("q=over") == 1  # not tried elsewhere
+            r = await c.get("https://crt.sh/?q=later&output=json", headers=key)
+            assert r.status_code == 429 and upstream.count("q=later") == 0  # the key rests
+            for n in range(3):  # no key: not affected, and spread
+                assert (await c.get(f"https://crt.sh/?q=n{n}&output=json&lane=2")).status_code == 200
+            assert len(upstream.addresses("lane=2")) == 3
+            r = await c.get("https://crt.sh/?q=other&output=json", headers={"Authorization": "Bearer k2"})
+            assert r.status_code == 200  # another key has its own quota
+            st = await app.service.stats()
+            lanes = st["keys"]
+            assert len(lanes) == 2 and "crt.sh" not in st["resting"] and "k1" not in str(lanes)
+            assert sorted((v["sent"], v["refused"], v["resting_for"] > 0) for v in lanes.values()) == [(1, 0, False), (5, 1, True)]
+            assert all(25 < v["resting_for"] <= 30 for v in lanes.values() if v["refused"])  # as stated: Retry-After 30
 
-    (tmp_path / "b").mkdir()
+    run(t())
+
+
+def test_a_refusal_without_a_key_still_moves_on(tmp_path, upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra=_cfg(upstream, key_headers=["authorization"])) as (app, c, *_):
+            r = await c.get(f"https://crt.sh/?q=open&output=json&{REFUSE_ALL}")
+            assert r.status_code == 429 and upstream.count("q=open") == 3
+
     run(t())

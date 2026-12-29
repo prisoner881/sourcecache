@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 import errno
+import hashlib
 import fcntl
 import logging
 import os
@@ -211,6 +212,7 @@ class OutboundPool:
         #   rescued_later: answered while other interfaces rested after earlier refusals from the host
         #   all_resting: every interface was already resting for the host; not sent at all
         self.rotation: dict[str, Counter] = {}
+        self.keyed: set[str] = set()  # the lanes of requests with a key: "host (key id)", see request
         # every refusal goes to the cache database (rate_limit_event, availability) through this
         self.sink = None  # async callable(event dict); set by the app
         self.host_streak: dict[str, int] = {}  # host-wide rests in a row, per host (restored from the database)
@@ -407,8 +409,16 @@ class OutboundPool:
             c = self._cond[host] = asyncio.Condition()
         return c
 
-    async def acquire(self, host: str, limits: Limits, tried: set[str]) -> OutIface:
-        """Wait for an interface that may send to ``host`` now, and claim a slot on it."""
+    def _home(self, lane: str) -> list[OutIface]:
+        """The interfaces for one key's requests: always the same first one; the others only stand in when
+        it has no address or cannot connect."""
+        n = len(self.ifaces)
+        at = int(hashlib.sha256(lane.encode()).hexdigest(), 16) % n if n else 0
+        return self.ifaces[at:] + self.ifaces[:at]
+
+    async def acquire(self, host: str, limits: Limits, tried: set[str], keyed: bool = False) -> OutIface:
+        """Wait for an interface that may send to ``host`` now, and claim a slot on it.
+        ``keyed``: ``host`` is a key's lane (request); its quota is the key's, so it is not spread."""
         cond = self._condition(host)
         give_up = time.monotonic() + ADDRESS_WAIT
         while True:
@@ -424,6 +434,8 @@ class OutboundPool:
             cands = [i for i in self.ifaces if i.up and i.name not in tried]
             if not cands:
                 raise AllInterfacesResting(0.0)
+            if keyed:
+                cands = [i for i in self._home(host) if i in cands][:1]
             # _peek: an interface never used for this host has a fresh state, but none is stored for it
             # (tens of thousands of sites times every interface would fill memory)
             awake = [i for i in cands if self._peek(host, i).rest_until <= now]
@@ -514,7 +526,7 @@ class OutboundPool:
                       connect_tries: int | None = None,
                       timeout: tuple[float, float] | None = None,
                       max_tries: int | None = None, host_backoff: float | None = None,
-                      retry_status: tuple[int, ...] = ()) -> UpstreamResponse:
+                      retry_status: tuple[int, ...] = (), key_id: str | None = None) -> UpstreamResponse:
         """Send through the least-busy interface. A 429, or an answer ``rate_limited(resp)`` flags
         (it returns the cooldown in seconds, or None), rests that interface for this host and
         the request moves to the next one; only when all are resting is the last such answer returned.
@@ -525,8 +537,14 @@ class OutboundPool:
         ``max_body``, ``connect_tries``, ``timeout`` (connect, answer): the web port's own limits; the
         defaults are cache.max_body, four interfaces before a host counts as down, and the outbound timeouts.
         ``host_backoff``: the source's own first host-wide rest, when it states no waiting time.
-        ``retry_status``: statuses the source gives when it is busy for a moment: asked once more after a pause."""
+        ``retry_status``: statuses the source gives when it is busy for a moment: asked once more after a pause.
+        ``key_id``: the request carries this key. Its quota is the key's, not an address's: it goes out from one
+        address, a refusal is not tried again from another, and pace, rests and counts are kept for the key,
+        apart from requests to the same host without one (or with another)."""
         host = (urlsplit(url).hostname or "").lower()
+        if key_id:
+            host = f"{host} (key {key_id})"  # everything below is tracked under this name
+            self.keyed.add(host)
         down_after = connect_tries or UNREACHABLE_TRIES
         if source == WEB_SOURCE and len(self.web_hosts) < 500_000:
             self.web_hosts.add(host)
@@ -541,11 +559,12 @@ class OutboundPool:
         resting_before = any(st.rest_until > now_m for st in self._by_host.get(host, ()))
         while True:
             refused_so_far = last_429 is not None or last_error is not None
-            give_up = refused_so_far and (len(tried) >= (max_tries or self.config.max_tries)
+            give_up = refused_so_far and (len(tried) >= ((max_tries if not key_id else None) or self.config.max_tries)
+                                          or (key_id and last_429 is not None)
                                           or bursts >= BURST_TRIES)
             if not give_up:
                 try:
-                    iface = await self.acquire(host, limits, tried)
+                    iface = await self.acquire(host, limits, tried, keyed=bool(key_id))
                 except AllInterfacesResting as e:
                     if stalls and not refused_so_far:
                         raise UpstreamError(f"{host}: no answer in time", 504) from e
@@ -555,10 +574,12 @@ class OutboundPool:
                     give_up = True
             if give_up:
                 rot["refused_everywhere"] += 1
-                log.info("%s: refused on every interface tried (%d: %s)", host, len(tried), ", ".join(sorted(tried)))
+                if not key_id:
+                    log.info("%s: refused on every interface tried (%d: %s)", host, len(tried), ", ".join(sorted(tried)))
                 if last_429 is not None:  # real refusals, not only connection failures: the host rests everywhere
                     first = host_backoff if None in stated_waits else max(stated_waits, default=host_backoff)
-                    self.back_off_host(host, source, first=first)
+                    self.back_off_host(host, source, first=first, exact=bool(key_id) and None not in stated_waits,
+                                       why="the key was refused" if key_id else "refused on every interface tried")
                     return last_429
                 raise UpstreamError(f"{host}: {type(last_error).__name__} on every interface") from last_error
             tried.add(iface.name)
@@ -631,8 +652,8 @@ class OutboundPool:
                     wait, where = self.config.default_cooldown, "default"
                 self.refused(host, iface, wait, kind=kind, retry_from=where, status=resp.status,
                              detail=resp.body[:200].decode("utf-8", "replace"), source=source)
-                log.info("%s refused %s (%s %s) for %.0fs (%s); trying another interface", host, iface.name,
-                         kind, resp.status, wait, where)
+                log.info("%s refused %s (%s %s) for %.0fs (%s)%s", host, iface.name,
+                         kind, resp.status, wait, where, "" if key_id else "; trying another interface")
                 rot["refusals"] += 1
                 last_429 = resp
                 if stated is not None and stated < 2:
@@ -763,11 +784,12 @@ class OutboundPool:
             await asyncio.gather(*list(self._sink_tasks), return_exceptions=True)
 
     def back_off_host(self, host: str, source: str | None = None, why: str = "refused on every interface tried",
-                      first: float | None = None) -> float:
+                      first: float | None = None, exact: bool = False) -> float:
         """The host refused every interface tried: rest it on ALL interfaces, 30 min doubling each time.
         ``first`` replaces the 30 min: the longest wait the source itself asked for, when it did each time
         (a registrar's "Retry-After: 60" must not cost half an hour). A stated wait of an hour or more is
         kept as it is, never doubled.
+        ``exact``: rest for ``first``, not doubled: a key's quota is back when the source says so.
         Requests that were refused together count once."""
         left = self.host_rest_until.get(host, 0.0) - time.monotonic()
         if left > 0:
@@ -775,7 +797,7 @@ class OutboundPool:
         streak = self.host_streak.get(host, 0) + 1
         self.host_streak[host] = streak
         base = self.config.host_backoff if first is None else max(first, self.config.default_cooldown)
-        if first is not None and first >= LONG_STATED_WAIT:
+        if first is not None and (exact or first >= LONG_STATED_WAIT):
             wait = min(first, self.config.host_backoff_max)  # a daily quota's reset: later than the source said only loses the new quota
         else:
             wait = min(base * 2 ** (streak - 1), self.config.host_backoff_max)
@@ -860,6 +882,12 @@ class OutboundPool:
                 for i in self.ifaces
             ],
             "resting": resting,
+            # requests with a key, per key (request): what was sent and refused, and how long the key still rests
+            "keys": {lane: {"sent": sum(st.sent for st in self._by_host.get(lane, ())),
+                            "refused": sum(st.rate_limited for st in self._by_host.get(lane, ())),
+                            "resting_for": round(max(0.0, self.host_rest_until.get(lane, 0.0) - now), 1),
+                            "interface": next((i.name for i in self._home(lane) if i.up), None)}
+                     for lane in sorted(self.keyed)},
             "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
 

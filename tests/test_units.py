@@ -793,3 +793,14 @@ def test_hypermass_sources_with_keys_keep_them_out_of_the_cache():
     a, b = (keys.strip_params(f"q=example.com&token=x&tsfield=last_seen&start={n}", zeta.key_params) for n in (1, 2))
     assert a == b and "example.com" in a  # its start time moves every second
     assert cfg.source_for("api.prospeo.io", "/account-information").ttl <= 1  # credits left: always current
+
+
+def test_key_id_tells_keys_apart_and_never_shows_them():
+    from sourcecache.keys import key_id
+    a = key_id([("X-Key", "secret-one")], "", key_headers=("x-key",))
+    assert a and a != key_id([("X-Key", "secret-two")], "", key_headers=("x-key",)) and "secret" not in a and len(a) == 6
+    assert key_id([("Accept", "*/*"), ("Cookie", "s=1")], "q=example.com") is None
+    # what changes with every request (a date, a signature) does not make a new key
+    p = ("token", "start")
+    assert key_id([], "token=t&start=1&q=a", key_params=p) == key_id([], "token=t&start=2&q=b", key_params=p) is not None
+    assert key_id([], "", b'{"apiKey": "k", "q": "a"}', key_json=("apiKey",)) == key_id([], "", b'{"q": "b", "apiKey": "k"}', key_json=("apiKey",))

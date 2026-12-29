@@ -2,9 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
-## 0.22.1 — 2026-12-28
+## 0.23.0 — 2026-12-28
 
-- **A refused key is not tried again from other addresses.** Cert Spotter's key is optional; when Hypermass's reached the account's 10 requests an hour, the refused request was repeated from nine more addresses, each told to wait the same 327 seconds. A request that carries the source's own key now stops at the first refusal. Requests without a key still move on.
+- **Requests with a key are tracked by key, not by address.** A key's quota is the same from every address, so spreading gains nothing. Each key now goes out from one fixed address (another stands in only when that one cannot connect), a refusal is final for that request, and the key rests exactly as long as the source says. Until now a refused key was repeated from up to nine more addresses, counted against each of them, and rested the source for tools that ask without a key.
+- Requests without a key are unchanged: spread over all addresses, tracked per address.
+- `/stats` has `keys`: sent, refused and remaining rest per key, named by a short digest; the key itself is never shown or stored.
 
 ## 0.22.0 — 2026-12-28
 

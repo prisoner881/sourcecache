@@ -181,14 +181,12 @@ class _Fetched:
     body: bytes
 
 
-def _max_tries(source: Source | None, req: ClientRequest) -> int | None:
-    """How many interfaces a request may try after refusals. A key's quota is the key's, not an address's:
-    where the key is optional (Cert Spotter), a request that carries one is not tried again elsewhere."""
+def _key_id(source: Source | None, req: ClientRequest) -> str | None:
+    if source is not None and source.validate == "web":
+        return None  # any site's pages: a "token" in a link is no quota of ours
     if source is None:
-        return None
-    if keys.carries_key(req.headers, req.query, source.key_headers, source.key_params):
-        return 1
-    return source.max_tries
+        return keys.key_id(req.headers, req.query)
+    return keys.key_id(req.headers, req.query, req.body, source.key_headers, source.key_params, source.key_json)
 
 
 class CacheService:
@@ -382,7 +380,8 @@ class CacheService:
                                             source=source.name if source else None,
                                             not_found=source.negative_status if source else (),
                                             stall=source.stall if source else None,
-                                            max_tries=_max_tries(source, req),
+                                            max_tries=source.max_tries if source else None,
+                                                      key_id=_key_id(source, req),
                                             host_backoff=source.host_backoff if source else None,
                                             retry_status=source.retry_status if source else (),
                                             **self._web_options(source))
@@ -537,7 +536,8 @@ class CacheService:
                                                       source=source.name if source else None,
                                                       not_found=source.negative_status if source else (),
                                                       stall=source.stall if source else None,
-                                                      max_tries=_max_tries(source, req),
+                                                      max_tries=source.max_tries if source else None,
+                                                      key_id=_key_id(source, req),
                                                       host_backoff=source.host_backoff if source else None,
                                                       retry_status=source.retry_status if source else (),
                                                       **self._web_options(source))

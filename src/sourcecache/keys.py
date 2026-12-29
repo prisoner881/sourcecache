@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from urllib.parse import parse_qsl, quote, urlencode
 
 # Requests carrying any of these are forwarded but never cached: the answer may
@@ -27,11 +28,28 @@ def has_credentials(headers: list[tuple[str, str]], query: str,
                for k, _ in parse_qsl(query, keep_blank_values=True))
 
 
-def carries_key(headers: list[tuple[str, str]], query: str,
-                key_headers: tuple[str, ...], key_params: tuple[str, ...]) -> bool:
-    """Whether the request carries the source's own key."""
-    return (any(k.lower() in key_headers and v.strip() for k, v in headers)
-            or bool(key_params) and any(k.lower() in key_params for k, _ in parse_qsl(query)))
+# parts of a signed or dated query that change with every request: not what tells one key from another
+_NOT_THE_KEY = {"timestamp", "signature", "start"}
+
+
+def key_id(headers: list[tuple[str, str]], query: str, body: bytes = b"", key_headers: tuple[str, ...] = (),
+           key_params: tuple[str, ...] = (), key_json: tuple[str, ...] = ()) -> str | None:
+    """A short digest of the key or token a request carries, or None. A quota with a key is the key's,
+    whichever address asks, so keyed requests are tracked by this instead of by address."""
+    names = CREDENTIAL_HEADERS | set(key_headers)
+    params = (CREDENTIAL_PARAMS | set(key_params)) - _NOT_THE_KEY
+    found = [(k.lower(), v.strip()) for k, v in headers if k.lower() in names - {"cookie"} and v.strip()]
+    found += [(k.lower(), v) for k, v in parse_qsl(query) if k.lower() in params]
+    if key_json and body:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            found += [(k, str(data[k])) for k in key_json if data.get(k)]
+    if not found:
+        return None
+    return hashlib.sha256(repr(sorted(found)).encode()).hexdigest()[:6]
 
 
 def strip_params(query: str, names: tuple[str, ...]) -> str:
