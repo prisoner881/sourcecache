@@ -171,11 +171,13 @@ def _decode(body: bytes, encoding: str) -> bytes:
 
 @dataclass
 class SQLiteStore:
-    """SQLite in WAL mode. All access runs on one worker thread, off the event loop."""
+    """SQLite in WAL mode. All access runs on one worker thread, off the event loop; reports on a second one."""
 
     path: str
     prune_batch: int = 200
     _pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, thread_name_prefix="sqlite"))
+    _report_db: sqlite3.Connection | None = None
+    _report_pool: ThreadPoolExecutor = field(default_factory=lambda: ThreadPoolExecutor(1, thread_name_prefix="sqlite-report"))
     _db: sqlite3.Connection | None = None
     _hits: dict[bytes, int] = field(default_factory=dict)
     _last_hit: dict[bytes, float] = field(default_factory=dict)
@@ -183,6 +185,16 @@ class SQLiteStore:
     # -- plumbing --------------------------------------------------------------------
     async def _run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self._pool, fn, *args)
+
+    async def _report(self, sql: str, args: tuple = ()) -> list[tuple]:
+        """A reporting query, on a thread and a read-only connection of its own: counting every stored answer
+        takes seconds, and the lookups must not wait for it."""
+        def q() -> list[tuple]:
+            if self._report_db is None:
+                self._report_db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+                self._report_db.execute("PRAGMA query_only=ON")
+            return self._report_db.execute(sql, args).fetchall()
+        return await asyncio.get_running_loop().run_in_executor(self._report_pool, q)
 
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
@@ -302,17 +314,11 @@ class SQLiteStore:
         return await self._run(lambda: self._conn().execute(sql, args).rowcount)
 
     async def stats(self) -> dict[str, SourceStats]:
-        now = time.time()
-
-        def s() -> dict[str, SourceStats]:
-            out: dict[str, SourceStats] = {}
-            for src, n, stored, raw, hits, expired in self._conn().execute(
-                    "SELECT source, COUNT(*), SUM(LENGTH(body)), SUM(size), SUM(hits),"
-                    " SUM(expires_at <= ?) FROM cache_entry GROUP BY source", (now,)):
-                out[src] = SourceStats(n, stored or 0, raw or 0, hits or 0, expired or 0)
-            return out
-
-        return await self._run(s)
+        rows = await self._report(
+            "SELECT source, COUNT(*), SUM(LENGTH(body)), SUM(size), SUM(hits), SUM(expires_at <= ?)"
+            " FROM cache_entry GROUP BY source", (time.time(),))
+        return {src: SourceStats(n, stored or 0, raw or 0, hits or 0, expired or 0)
+                for src, n, stored, raw, hits, expired in rows}
 
     async def flush_hits(self) -> None:
         if not self._hits:
@@ -449,12 +455,9 @@ class SQLiteStore:
 
     async def refusals(self, since: float, limit: int = 1000) -> list[dict]:
         cols = ("at", "source", "host", "interface", "public_ip", "kind", "status", "detail", "retry_at", "retry_from")
-
-        def q() -> list[dict]:
-            rows = self._conn().execute(f"SELECT {', '.join(cols)} FROM rate_limit_event WHERE at >= ?"
-                                        " ORDER BY at DESC LIMIT ?", (since, limit)).fetchall()
-            return [dict(zip(cols, r)) for r in rows]
-        return await self._run(q)
+        rows = await self._report(f"SELECT {', '.join(cols)} FROM rate_limit_event WHERE at >= ?"
+                                  " ORDER BY at DESC LIMIT ?", (since, limit))
+        return [dict(zip(cols, r)) for r in rows]
 
     async def close(self) -> None:
         try:
@@ -466,3 +469,10 @@ class SQLiteStore:
                     self._db = None
             await self._run(c)
             self._pool.shutdown(wait=True)
+
+            def r() -> None:
+                if self._report_db is not None:
+                    self._report_db.close()
+                    self._report_db = None
+            await asyncio.get_running_loop().run_in_executor(self._report_pool, r)
+            self._report_pool.shutdown(wait=True)

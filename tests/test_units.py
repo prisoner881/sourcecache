@@ -832,3 +832,28 @@ def test_whois_answers_are_told_from_refusals(query, reply, limited):
 
     w = WhoisServer(config.load(None), None, None)
     assert w._rate_limited(reply, query) is limited
+
+
+def test_counting_the_stored_answers_does_not_hold_up_lookups(tmp_path):
+    """/stats goes through every stored answer: seconds on a large database. The lookups have a thread of their own."""
+    import threading
+
+    from sourcecache.store import SQLiteStore
+
+    async def go_():
+        store = await SQLiteStore(str(tmp_path / "s.sqlite")).open()
+        started, go = threading.Event(), threading.Event()
+        pool = getattr(store, "_report_pool", store._pool)
+        pool.submit(lambda: (started.set(), go.wait(10)))  # a report that takes long
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            report = asyncio.create_task(store.stats())
+            refused = asyncio.create_task(store.refusals(0))
+            await asyncio.sleep(0.05)
+            assert await asyncio.wait_for(store.get(b"k" * 32), 3) is None
+            assert not report.done() and not refused.done()
+        finally:
+            go.set()
+        assert await report == {} and await refused == []
+        await store.close()
+    asyncio.run(go_())

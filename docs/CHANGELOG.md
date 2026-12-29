@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.23.2 — 2026-12-29
+
+- **`/stats` no longer holds up other answers.** Counting the stored answers takes about nine seconds on a database of 960,000, and it ran on the one thread that also looks answers up: DNS and page requests waited up to five seconds, long enough for a tool to conclude that the cache was down. Reports now have their own thread and read-only connection.
+
 ## 0.23.1 — 2026-12-28
 
 - **WHOIS answers are no longer mistaken for refusals because of their terms of use.** Every answer for .uk, .io, .me, .asia and other endings run by the same registry company mentions query limits in its legal text. sourcecache took that for a refusal: it asked again from other addresses, rested each of them, passed the answer on but never stored it. A reply now counts as an answer when it says "not found" ahead of that wording, or holds the dated record of the domain asked about.
