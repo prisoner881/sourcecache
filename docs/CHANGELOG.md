@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.22.1 — 2026-12-28
+
+- **A refused key is not tried again from other addresses.** Cert Spotter's key is optional; when Hypermass's reached the account's 10 requests an hour, the refused request was repeated from nine more addresses, each told to wait the same 327 seconds. A request that carries the source's own key now stops at the first refusal. Requests without a key still move on.
+
 ## 0.22.0 — 2026-12-28
 
 - **Hypermass's crt.sh searches (`?CN=`) are answered from domainfinder's (`?q=`) when those are stored.** The two tools asked about the same domains in different words, so each domain was asked twice. On 15 domains with both answers stored, the derived one missed nothing. With nothing stored, `?CN=` takes the database route like the others; the web API often needed longer than the 15 seconds Hypermass waits.

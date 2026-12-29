@@ -363,3 +363,18 @@ def test_total_interval_spaces_requests_over_all_interfaces(tmp_path, upstream):
             assert app.pool._host_last["crt.sh"] > time.monotonic() - 5
 
     run(t())
+
+
+def test_a_refused_key_is_not_tried_from_other_addresses(tmp_path, upstream):
+    extra = _cfg(upstream, key_headers=["authorization"])
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get(f"https://crt.sh/?q=keyed&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3", headers={"Authorization": "Bearer k"})
+            assert r.status_code == 429 and upstream.count("q=keyed") == 1  # the key's quota: one try
+        async with running(tmp_path / "b", upstream, extra=extra) as (app, c, *_):
+            r = await c.get(f"https://crt.sh/?q=open&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 429 and upstream.count("q=open") == 3  # no key: every address
+
+    (tmp_path / "b").mkdir()
+    run(t())

@@ -181,6 +181,16 @@ class _Fetched:
     body: bytes
 
 
+def _max_tries(source: Source | None, req: ClientRequest) -> int | None:
+    """How many interfaces a request may try after refusals. A key's quota is the key's, not an address's:
+    where the key is optional (Cert Spotter), a request that carries one is not tried again elsewhere."""
+    if source is None:
+        return None
+    if keys.carries_key(req.headers, req.query, source.key_headers, source.key_params):
+        return 1
+    return source.max_tries
+
+
 class CacheService:
     def __init__(self, config: Config, store: Store, pool: OutboundPool):
         self.config = config
@@ -372,7 +382,7 @@ class CacheService:
                                             source=source.name if source else None,
                                             not_found=source.negative_status if source else (),
                                             stall=source.stall if source else None,
-                                            max_tries=source.max_tries if source else None,
+                                            max_tries=_max_tries(source, req),
                                             host_backoff=source.host_backoff if source else None,
                                             retry_status=source.retry_status if source else (),
                                             **self._web_options(source))
@@ -527,7 +537,7 @@ class CacheService:
                                                       source=source.name if source else None,
                                                       not_found=source.negative_status if source else (),
                                                       stall=source.stall if source else None,
-                                                      max_tries=source.max_tries if source else None,
+                                                      max_tries=_max_tries(source, req),
                                                       host_backoff=source.host_backoff if source else None,
                                                       retry_status=source.retry_status if source else (),
                                                       **self._web_options(source))

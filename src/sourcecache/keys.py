@@ -27,6 +27,13 @@ def has_credentials(headers: list[tuple[str, str]], query: str,
                for k, _ in parse_qsl(query, keep_blank_values=True))
 
 
+def carries_key(headers: list[tuple[str, str]], query: str,
+                key_headers: tuple[str, ...], key_params: tuple[str, ...]) -> bool:
+    """Whether the request carries the source's own key."""
+    return (any(k.lower() in key_headers and v.strip() for k, v in headers)
+            or bool(key_params) and any(k.lower() in key_params for k, _ in parse_qsl(query)))
+
+
 def strip_params(query: str, names: tuple[str, ...]) -> str:
     """The query without a paid source's key parameters (and signatures, timestamps)."""
     if not names or not query:
