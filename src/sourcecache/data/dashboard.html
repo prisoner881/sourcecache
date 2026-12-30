@@ -141,7 +141,7 @@ function acts(){const s=seen,box=$("dw-do"),A=s.d&&s.d.actions||[],q=s.asked||{}
  box.replaceChildren(...out);if(held)box.querySelector(`[data-act="${CSS.escape(held)}"]:not(:disabled)`)?.focus()}
 function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=["var(--blue)","var(--orange)"],box=el("div","parts"),later=[],scrolls=[...document.querySelectorAll("#dw .scroll,#dw .tags")].map(e=>e.scrollTop);
  $("dw-title").textContent=d.title||seen.name;$("dw-note").textContent=[d.note,d.updated?"updated "+clock(d.updated):""].filter(Boolean).join(" · ");
- for(const p of d.parts||[]){const c=el("section","card"+(p.wide?" wide":"")),h=el("header");if(p.title){h.append(el("h3","",p.title));if(p.note)h.append(el("small","",p.note));c.append(h)}
+ for(const p of d.parts||[]){const c=el("section","card"+(p.wide?" wide":"")),h=el("header");if(p.title){h.append(el("h3","",p.title));if(p.note){const x=el("small","",p.note);x.title=p.note;h.append(x)}c.append(h)}
   if(p.numbers){const x=el("div","now");x.style.margin=0;for(const[a,b]of p.numbers){const y=el("div");y.append(el("b","",typeof b=="number"?nf.format(b):b),el("span","",a));x.append(y)}c.append(x)}
   if(p.facts){const x=el("dl");for(const[a,b]of p.facts)x.append(el("dt","",a),el("dd","",typeof b=="number"?nf.format(b):b));c.append(x)}
   const legend=(names,last)=>{const x=el("div","now");names.forEach((nm,i)=>{const y=el("div"),s=el("span"),k=el("i");k.style.background=C[i%2];s.append(k,nm);if(last)y.append(el("b","",last[i]));y.append(s);x.append(y)});return x};

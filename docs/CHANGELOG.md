@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.28.1 — 2026-12-30
+
+- **Details of a row: the cards line up.** Two cards side by side have the same height, and a long note stays on one line (shortened with "…", in full when you point at it).
+
 ## 0.28.0 — 2026-12-30
 
 - **Buttons in the details of a row.** A card's program can offer actions (`actions` in the detail file); the panel asks once more, then leaves the wish in `<card>.d/actions/<row>.json`. The program carries it out and writes back how it went, which the panel shows. sourcecache itself starts and stops nothing.

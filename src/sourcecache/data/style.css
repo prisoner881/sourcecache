@@ -75,8 +75,8 @@ tr.sel,tbody tr.sel:hover{background:var(--track)}
 #drawer>header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--bar);border-bottom:1px solid var(--line)}
 #drawer>header div{min-width:0;margin-right:auto}#drawer>header h2{font-size:18px;overflow-wrap:anywhere}#drawer>header small{display:block}
 #dw{overflow:auto;overscroll-behavior:contain;padding:16px;flex:1}
-.parts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
-.parts .card{padding:14px 16px}.parts .wide{grid-column:1/-1}.parts .plot{height:160px}.parts h3{font-size:14px;font-weight:600;margin:0}
+.parts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.parts .card{padding:14px 16px;display:flex;flex-direction:column;min-width:0}.parts .card>header{flex-wrap:nowrap}.parts header h3{white-space:nowrap}.parts .card>header small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.parts dl{align-content:start}.parts .wide{grid-column:1/-1}.parts .plot{height:160px}.parts h3{font-size:14px;font-weight:600;margin:0}
 .parts .scroll{max-height:330px}.parts td.l{white-space:normal;overflow-wrap:anywhere;vertical-align:top}.parts td{vertical-align:top}.parts td.t{white-space:nowrap}
 .parts dl{gap:6px 14px}.parts dd{white-space:normal;overflow-wrap:anywhere}
 .tags{display:flex;flex-wrap:wrap;gap:6px;max-height:210px;overflow:auto}.tags span{background:var(--card2);border-radius:4px;padding:2px 8px;font-size:12px;overflow-wrap:anywhere}
