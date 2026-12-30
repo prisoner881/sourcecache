@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.25.0 — 2026-12-30
+
+- **A click on a row of a card opens its details beside the page.** The program that writes the card names a detail file per row (`details`); it can hold figures, facts, graphs over time, bars, tables and lists. The panel renews itself with the card, keeps its place, and closes with Esc, ✕ or a second click on the row. `GET /dashboard/detail.json` serves only files the card names, from the folder beside it.
+- A card's table keeps its scroll position when the dashboard renews itself.
+
 ## 0.24.1 — 2026-12-30
 
 - **Bulk WHOIS questions are sent with their closing line break.** Hypermass leaves it out after `end`; bgp.tools then waited five seconds for more before it answered, and the address's one slot was taken meanwhile. With 40 scans at once thousands of lookups stood in line and the engines, which wait 10 s, went without. An answer now takes 0.3 s.

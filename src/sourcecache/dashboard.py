@@ -9,6 +9,9 @@ Other programs can add a card: ``admin.panels`` names JSON files, read when the 
 
     {"title": "Jobs", "updated": 1767100000, "note": "text", "facts": [["Running", "3"]],
      "columns": ["Name", "Done"], "rows": [["first", 12]]}
+
+With ``"details": ["first"]`` (one name per row) a click on a row opens a panel beside the page. What it shows is read
+from ``<card>.d/first.json`` when it opens; docs/README.md has the format.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections import deque
@@ -34,6 +38,8 @@ SAVE_EVERY = 5        # notes between two writes of the file
 STORED_FOR = 60.0     # seconds the count of stored answers is good for
 SHARE_FOR = 1.0       # seconds one result serves everybody who asks
 PANEL_BYTES = 256 * 1024
+DETAIL_BYTES = 1024 * 1024
+DETAIL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # becomes a file name: no way out of the folder
 FIELDS = ("at", "requests", "hits", "upstream", "refused", "failed", "bytes_in", "bytes_out", "cpu", "memory")
 NET = Path("/sys/class/net")
 
@@ -234,25 +240,53 @@ class Dashboard:
             disk = {"disk_total": 0, "disk_free": 0}
         return {"file": size(db) + size(db + "-wal"), **disk}
 
+    @staticmethod
+    def _read(p: Path, most: int) -> tuple[bytes, dict]:
+        with open(p, "rb") as f:
+            raw = f.read(most + 1)
+        if len(raw) > most:
+            raise ValueError(f"larger than {most // 1024} KB")
+        d = json.loads(raw)
+        if not isinstance(d, dict):
+            raise ValueError("not a JSON object")
+        return raw, d
+
+    @staticmethod
+    def _details(d: dict) -> list[str]:
+        """The names of the rows' detail files, one per row, or nothing."""
+        names, rows = d.get("details"), (d.get("rows") or [])[:500]
+        if not isinstance(names, list) or len(names) < len(rows):
+            return []
+        names = names[:len(rows)]
+        return names if all(isinstance(n, str) and DETAIL_NAME.fullmatch(n) for n in names) else []
+
+    async def detail(self, card: str, row: str) -> bytes | None:
+        """The details of one row of a card, as its program wrote them. None: no such row, or nothing readable."""
+        return await asyncio.to_thread(self._detail, card, row)
+
+    def _detail(self, card: str, row: str) -> bytes | None:
+        try:
+            p = self.config.admin_panels[int(card)] if card.isdecimal() else None
+            if p is None or row not in self._details(self._read(p, PANEL_BYTES)[1]):
+                return None
+            return self._read(p.with_name(p.stem + ".d") / (row + ".json"), DETAIL_BYTES)[0]
+        except (OSError, ValueError, TypeError, IndexError):
+            return None
+
     def _panels(self) -> list[dict]:
         """The cards of other programs. One that is missing or broken says so on its card and harms nothing."""
         out = []
         for p in self.config.admin_panels:
             try:
-                with open(p, "rb") as f:
-                    raw = f.read(PANEL_BYTES + 1)
-                if len(raw) > PANEL_BYTES:
-                    raise ValueError("larger than 256 KB")
-                d = json.loads(raw)
-                if not isinstance(d, dict):
-                    raise ValueError("not a JSON object")
+                d = self._read(p, PANEL_BYTES)[1]
                 out.append({"title": str(d.get("title") or p.stem), "updated": float(d.get("updated") or 0),
                             "note": str(d.get("note") or ""),
                             "facts": [[str(a), str(b)] for a, b in d.get("facts") or []],
                             "columns": [str(x) for x in d.get("columns") or []],
                             "rows": [[x if isinstance(x, (int, float)) else str(x) for x in r]
-                                     for r in (d.get("rows") or [])[:500]]})
+                                     for r in (d.get("rows") or [])[:500]],
+                            "details": self._details(d)})
             except (OSError, ValueError, TypeError) as e:
                 out.append({"title": p.stem, "updated": 0, "note": f"no figures: {e}", "facts": [], "columns": [],
-                            "rows": []})
+                            "rows": [], "details": []})
         return out

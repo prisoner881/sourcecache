@@ -97,6 +97,37 @@ def test_cards_of_other_programs(tmp_path, upstream):
         async with running(tmp_path, upstream, extra=extra) as (app, *_):
             p = json.loads(await app.admin.dashboard.figures())["panels"]
             assert p[0] == {"title": "Jobs", "updated": 5.0, "note": "", "facts": [["Running", "3"]],
-                            "columns": ["Name", "Done"], "rows": [["<b>a</b>", 12]]}
+                            "columns": ["Name", "Done"], "rows": [["<b>a</b>", 12]], "details": []}
             assert all(x["note"].startswith("no figures: ") and not x["rows"] for x in p[1:]) and len(p) == 5
+    run(t())
+
+
+def test_details_of_a_row(tmp_path, upstream):
+    card = {"title": "Jobs", "columns": ["Name"], "rows": [["first"], ["second"], ["third"]], "details": ["first", "second", "third"]}
+    (tmp_path / "jobs.json").write_text(json.dumps(card))
+    (tmp_path / "short.json").write_text(json.dumps({**card, "details": ["first"]}))
+    (tmp_path / "out.json").write_text(json.dumps({**card, "details": ["../secret", "second", "third"]}))
+    (tmp_path / "secret.json").write_text('{"secret": 1}')
+    (tmp_path / "jobs.d").mkdir()
+    (tmp_path / "out.d").mkdir()
+    (tmp_path / "jobs.d" / "first.json").write_text('{"title": "First", "parts": []}')
+    (tmp_path / "jobs.d" / "second.json").write_text("[1")
+    (tmp_path / "jobs.d" / "other.json").write_text("{}")
+
+    async def t():
+        extra = {"admin": {"token": "tok", "panels": ["jobs.json", "short.json", "out.json"]}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, ports, _):
+            panels = json.loads(await app.admin.dashboard.figures())["panels"]
+            assert [p["details"] for p in panels] == [["first", "second", "third"], [], []]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{ports['admin']}") as a:
+                async def ask(card, row, token="tok"):
+                    return await a.get("/dashboard/detail.json", params={"card": card, "row": row},
+                                       headers={"Authorization": f"Bearer {token}"})
+                r = await ask(0, "first")
+                assert r.status_code == 200 and r.json() == {"title": "First", "parts": []}
+                assert (await ask(0, "first", "wrong")).status_code == 401
+                # broken, not written yet, not on the card, no way out of the folder, no such card
+                for card, row in ((0, "second"), (0, "third"), (0, "other"), (0, "../secret"), (2, "../secret"),
+                                  (1, "first"), (9, "first"), (-1, "first"), ("x", "first"), ("", "")):
+                    assert (await ask(card, row)).status_code == 404, (card, row)
     run(t())

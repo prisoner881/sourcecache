@@ -3,6 +3,7 @@
     GET  /healthz                   "ok" (never needs the token)
     GET  /dashboard                 a page with graphs of all this, for a browser (/ leads there)
     GET  /dashboard.json            the figures behind it
+    GET  /dashboard/detail.json?card=N&row=NAME   what a card's program tells about one of its rows
     GET  /debug/memory              JSON: table sizes, process size, top allocations (SOURCECACHE_TRACEMALLOC=1)
     GET  /stats                     JSON: per-source hits, misses, upstream requests saved, stored
                                     entries and bytes; per-interface requests, 429s, errors; resting hosts
@@ -160,6 +161,12 @@ class AdminServer:
         if path == "/dashboard.json" and head.method == "GET":
             return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
                                                await self.dashboard.figures(), keep_alive=False)
+        if path == "/dashboard/detail.json" and head.method == "GET":
+            body = await self.dashboard.detail(q.get("card", ""), q.get("row", ""))
+            if body is None:
+                return await httpio.simple(writer, 404, "no details for this row\n")
+            return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
+                                               body, keep_alive=False)
         if path == "/debug/memory" and head.method == "GET":
             body = json.dumps(self._memory(), indent=1) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")

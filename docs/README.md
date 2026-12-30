@@ -213,6 +213,7 @@ crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts 
 | `GET /stats` | Per source: requests, hits, misses, shared, bypassed, upstream requests, `upstream_saved`, stored entries and bytes, reasons answers weren't stored. Per interface: requests, 429s, errors. Hosts currently resting on an interface. |
 | `GET /dashboard` | A page with gauges, graphs and tables of all this, for a browser (`/` leads there) |
 | `GET /dashboard.json` | The figures behind it, cheap enough to ask every few seconds |
+| `GET /dashboard/detail.json?card=N&row=NAME` | The details behind one row of a card (see below) |
 | `GET /ca.pem` | The CA certificate |
 | `POST /purge?source=…` / `host=…` / `key=<hex>` / `all=1` | Delete cached answers |
 | `POST /prune` | Delete expired answers now |
@@ -227,6 +228,22 @@ With `admin.token` set, send `Authorization: Bearer <token>`. The dashboard page
 {"title": "Jobs", "updated": 1767100000, "note": "a line of text", "facts": [["Running", "3"]],
  "columns": ["Name", "Done"], "rows": [["first", 12], ["second", 7]]}
 ```
+
+**Details of a row.** Add `"details": ["first", "second"]` to the card, one name per row (letters, digits, `.`, `_`, `-`). A click on a row then opens a panel beside the page, filled from `<card>.d/first.json` next to the card's file (at most 1 MB). Each entry of `parts` is one box; `wide` gives it the full width.
+
+```json
+{"title": "First job", "note": "running", "updated": 1767100000,
+ "history": {"rows": [[1767099880, 5, 2], [1767099940, 7, null]]},
+ "parts": [
+  {"wide": true, "numbers": [["Done", 12]]},
+  {"title": "Speed", "unit": "number", "series": [["Done per minute", 1], ["Failed", 2]]},
+  {"title": "About", "facts": [["Started", "9:14 AM"]]},
+  {"title": "By type", "parts": ["Done", "Left"], "bars": [["Pages", 10, 3]]},
+  {"title": "Messages", "columns": ["Time", "Text"], "rows": [["9:15 AM", "ready"]]},
+  {"title": "Inputs", "list": ["a", "b"]}]}
+```
+
+A graph takes one or two columns of `history.rows`, whose first column is the time in seconds (one row a minute; `null` leaves a gap). `unit` is `number`, `bytes`, `bytes/s` or `percent`.
 
 Everything on the admin port is meant for this machine. To open the dashboard from others, set a token before you let `listen.admin` listen on more than 127.0.0.1.
 

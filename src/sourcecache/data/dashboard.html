@@ -76,6 +76,20 @@ tbody tr:hover{background:var(--hover)}tbody tr:last-child td{border-bottom:0}
 .ip{background:var(--card2);border-radius:4px;padding:8px 10px;border-left:3px solid var(--good)}
 .ip.warn{border-left-color:var(--warn)}.ip b{display:block;font-weight:600}.ip span{color:var(--dim);font-size:12px;display:block}
 .none{color:var(--dim);margin:0}
+tr.open{cursor:pointer}tr.open button{background:none;border:0;padding:0;cursor:pointer;text-align:left}tr.open:hover button{color:var(--blue);text-decoration:underline}
+tr.sel,tbody tr.sel:hover{background:var(--track)}
+#drawer{position:fixed;inset:0 0 0 auto;width:min(860px,100vw);z-index:20;background:var(--bg);border-left:1px solid var(--line);box-shadow:-6px 0 24px rgba(0,0,0,.45);display:flex;flex-direction:column;animation:slide .2s ease-out}
+@keyframes slide{from{transform:translateX(100%)}}
+#drawer>header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--bar);border-bottom:1px solid var(--line)}
+#drawer>header div{min-width:0;margin-right:auto}#drawer>header h2{font-size:18px;overflow-wrap:anywhere}#drawer>header small{display:block}
+#dw{overflow:auto;overscroll-behavior:contain;padding:16px;flex:1}
+.parts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.parts .card{padding:14px 16px}.parts .wide{grid-column:1/-1}.parts .plot{height:160px}.parts h3{font-size:14px;font-weight:600;margin:0}
+.parts .scroll{max-height:330px}.parts td.l{white-space:normal;overflow-wrap:anywhere;vertical-align:top}.parts td{vertical-align:top}.parts td.t{white-space:nowrap}
+.parts dl{gap:6px 14px}.parts dd{white-space:normal;overflow-wrap:anywhere}
+.tags{display:flex;flex-wrap:wrap;gap:6px;max-height:210px;overflow:auto}.tags span{background:var(--card2);border-radius:4px;padding:2px 8px;font-size:12px;overflow-wrap:anywhere}
+@media(max-width:700px){.parts{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){#drawer{animation:none}}
 #ask{max-width:430px;margin:15vh auto;}#ask input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:4px;padding:8px;margin:10px 0}
 [hidden]{display:none!important}
 @media(max-width:1250px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.w3{grid-column:1/-1}}
@@ -116,6 +130,10 @@ tbody tr:hover{background:var(--hover)}tbody tr:last-child td{border-bottom:0}
   <section class="card w2"><header><h2>Requests with a key</h2><small>one key, one address</small></header><div class="scroll" style="max-height:320px"><table id="t-key"></table></div></section>
  </div>
 </main>
+<aside id="drawer" role="dialog" aria-labelledby="dw-title" tabindex="-1" hidden>
+ <header><div><h2 id="dw-title"></h2><small id="dw-note" role="status"></small></div><button class="btn" id="dw-close" aria-label="Close the details">✕</button></header>
+ <div id="dw"></div>
+</aside>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), S="http://www.w3.org/2000/svg", mem=k=>{try{return localStorage.getItem(k)}catch{return null}}, keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
@@ -138,23 +156,23 @@ function gauge(id,p,label,level){ // a ring: severity only where a high value is
   ...(v>0?[sv("circle",{cx:60,cy:60,r:50,fill:"none",stroke:col,"stroke-width":11,"stroke-dasharray":`${c*v/100} ${c}`,transform:"rotate(-90 60 60)"})]:[]),
   sv("text",{x:60,y:67,"font-size":24,"font-weight":600},p==null?"–":pct(v)))}
 function nice(m){m/=4;const p=10**Math.floor(Math.log10(Math.max(m,1)));for(const f of p>1?[1,2,2.5,5,10]:[1,2,5,10])if(f*p>=m)return 4*f*p} // four equal, round steps
-function plot(id,series,fmt,fixed){ // series: [name,color,values]; one axis, time along it; averages of 3 or 10 minutes past an hour
- const box=$(id),W=Math.max(260,box.clientWidth),H=190,L=58,R=8,T=8,B=22,end=D.at,start=end-hours*3600;
- const k=hours>6?600:hours>1?180:60,groups=new Map();for(const r of D.history.notes)if(r[0]>=start){const q=Math.floor(r[0]/k);groups.has(q)?groups.get(q).push(r):groups.set(q,[r])}
- const pts=[...groups.values()].map(q=>q[0].map((_,i)=>q.reduce((a,r)=>a+r[i],0)/q.length)), top=fixed||nice(Math.max(1,...series.flatMap(s=>pts.map(s[2]))));
- const x=t=>L+(W-L-R)*(t-start)/(end-start),y=v=>T+(H-T-B)*(1-Math.min(v,top)/top),g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":series.map(s=>s[0]).join(" and ")+` over ${hours} hours`});
+function plot(id,series,fmt,fixed,src){ // series: [name,color,values]; one axis, time along it; averages of 3 or 10 minutes past an hour. src: other rows than the service's own
+ const box=src?id:$(id),W=Math.max(260,box.clientWidth),H=src?160:190,L=58,R=8,T=8,B=22,end=src?src.end:D.at,start=src?src.start:end-hours*3600;
+ const k=src?60*Math.max(1,Math.ceil((end-start)/18000)):hours>6?600:hours>1?180:60,groups=new Map();for(const r of src?src.rows:D.history.notes)if(r[0]>=start){const q=Math.floor(r[0]/k);groups.has(q)?groups.get(q).push(r):groups.set(q,[r])}
+ const pts=[...groups.values()].map(q=>q[0].map((_,i)=>{const v=q.map(r=>r[i]).filter(x=>x!=null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null})), top=fixed||nice(Math.max(1,...series.flatMap(s=>pts.map(s[2]))));
+ const x=t=>L+(W-L-R)*(t-start)/(end-start),y=v=>T+(H-T-B)*(1-Math.min(v,top)/top),g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":series.map(s=>s[0]).join(" and ")+` from ${clock(start)} to ${clock(end)}`});
  for(let i=0;i<=4;i++){const v=top*i/4;g.append(sv("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),stroke:"var(--line)"}),sv("text",{x:L-8,y:y(v)+4,"text-anchor":"end"},fmt(v)))}
- const nt=W<340?2:W<560?3:6,step=hours*3600/nt;for(let i=0;i<=nt;i++){const t=start+i*step;g.append(sv("text",{x:x(t),y:H-5,"text-anchor":i==0?"start":t>end-60?"end":"middle"},clock(t)))}
+ const nt=W<340?2:W<560?3:6,step=(end-start)/nt;for(let i=0;i<=nt;i++){const t=start+i*step;g.append(sv("text",{x:x(t),y:H-5,"text-anchor":i==0?"start":t>end-60?"end":"middle"},clock(t)))}
  for(const [,c,f] of series){let d="",a="",run=[];const flush=()=>{if(!run.length)return;const p=run.map(r=>x(r[0]).toFixed(1)+" "+y(f(r)).toFixed(1));d+="M"+p.join("L");if(run.length==1)d+="h.1";a+=`M${x(run[0][0])} ${y(0)}L${p.join("L")}L${x(run.at(-1)[0])} ${y(0)}Z`;run=[]};
-  for(const r of pts){if(run.length&&r[0]-run.at(-1)[0]>k*2.5)flush();run.push(r)}flush();
+  for(const r of pts){if(f(r)==null){flush();continue}if(run.length&&r[0]-run.at(-1)[0]>k*2.5)flush();run.push(r)}flush();
   g.append(sv("path",{d:a||"M0 0",fill:c,opacity:.1}),sv("path",{d:d||"M0 0",fill:"none",stroke:c,"stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"}))}
  const hair=sv("line",{y1:T,y2:H-B,stroke:"var(--dim)",visibility:"hidden"}),tip=el("div","tip");tip.hidden=true;g.append(hair);
  box.onpointermove=e=>{if(!pts.length)return;const px=(e.clientX-box.getBoundingClientRect().left),r=pts.reduce((a,b)=>Math.abs(x(b[0])-px)<Math.abs(x(a[0])-px)?b:a);
   const X=x(r[0]);hair.setAttribute("x1",X);hair.setAttribute("x2",X);hair.setAttribute("visibility","visible");
-  tip.replaceChildren(el("p","",clock(r[0])+(k>60?" · average of "+k/60+" min":"")),...series.map(([nm,c,f])=>{const p=el("p"),i=el("i");i.style.background=c;p.append(i,el("b","",fmt(f(r))),nm);return p}));tip.hidden=false;
+  tip.replaceChildren(el("p","",clock(r[0])+(k>60?" · average of "+k/60+" min":"")),...series.map(([nm,c,f])=>{const p=el("p"),i=el("i");i.style.background=c;p.append(i,el("b","",f(r)==null?"–":fmt(f(r))),nm);return p}));tip.hidden=false;
   tip.style.left=(X>W/2?X-tip.offsetWidth-12:X+12)+"px";tip.style.top="14px"};
  box.onpointerleave=()=>{tip.hidden=true;hair.setAttribute("visibility","hidden")};
- if(!pts.length)g.append(sv("text",{x:(L+W)/2,y:H/2,"text-anchor":"middle"},"The first minute is being counted…"));
+ if(!pts.length)g.append(sv("text",{x:(L+W)/2,y:H/2,"text-anchor":"middle"},src?"No figures yet":"The first minute is being counted…"));
  box.replaceChildren(g,tip)}
 function now(id,items){$(id).replaceChildren(...items.map(([v,l,c])=>{const d=el("div"),s=el("span");if(c){const i=el("i");i.style.background=c;s.append(i)}s.append(l);d.append(el("b","",v),s);return d}))}
 function grid(id,cols,rows,opt={}){ // cols: [title,show,left?]; a row holds the raw values, so that sorting is by value
@@ -164,20 +182,48 @@ function grid(id,cols,rows,opt={}){ // cols: [title,show,left?]; a row holds the
  for(const r of opt.max?rows.slice(0,opt.max):rows){const tr=el("tr");cols.forEach(([,f,l],i)=>{const td=el("td",l?"l":""),v=f?f(r[i],r):r[i];v instanceof Node?td.append(v):td.textContent=v;tr.append(td)});body.append(tr)}
  t.replaceChildren(head,body);if(!rows.length){const td=el("td","",opt.none||"Nothing to show");td.colSpan=cols.length;const tr=el("tr");tr.append(td);body.append(tr)}}
 function share(v,r){if(v<0)return "–";const f=document.createDocumentFragment(),b=el("span","bar"),i=el("i");i.style.width=v+"%";b.append(i);const q=el("span","q",pct(v));f.append(b,q);return f}
-function bars(id,rows,fmt){ // rows: [name,[[value,color,what]...]]; widths against the longest row
+function bars(id,rows,fmt){const box=typeof id=="string"?$(id):id; // rows: [name,[[value,color,what]...]]; widths against the longest row
  const max=Math.max(1,...rows.map(r=>r[1].reduce((a,x)=>a+x[0],0)));
- $(id).replaceChildren(...rows.flatMap(([nm,parts])=>{const sum=parts.reduce((a,x)=>a+x[0],0),d=el("div");d.title=nm+": "+parts.map(x=>fmt(x[0])+" "+x[2]).join(", ");
+ box.replaceChildren(...rows.flatMap(([nm,parts])=>{const sum=parts.reduce((a,x)=>a+x[0],0),d=el("div");d.title=nm+": "+parts.map(x=>fmt(x[0])+" "+x[2]).join(", ");
   for(const[v,c]of parts)if(v>0){const i=el("i");i.style.background=c;i.style.width=100*v/max+"%";d.append(i)}return [el("span","",nm),d,el("b","",fmt(sum))]}))}
-function panels(){document.querySelectorAll(".extra").forEach(e=>e.remove());
- D.panels.forEach(p=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
+function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.map(e=>(e.querySelector(".scroll")||{}).scrollTop||0),at=document.activeElement&&document.activeElement.dataset.row;old.forEach(e=>e.remove());
+ D.panels.forEach((p,card)=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
   h.append(el("h2","",p.title));h.append(el("small","",(p.note||"")+(p.updated?(p.note?" · ":"")+(age>180?"not updated for "+span(age):"updated "+clock(p.updated)):"")));c.append(h);
   if(p.facts.length){const d=el("div","now");for(const[a,b]of p.facts){const x=el("div");x.append(el("b","",b),el("span","",a));d.append(x)}c.append(d)}
   if(p.columns.length){const s=el("div","scroll"),t=el("table"),num=i=>p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");
    p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",x)));th.append(hd);
-   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v)));tb.append(tr)}
+   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v)));
+    const row=p.details[p.rows.indexOf(r)];if(row){const b=el("button","",tr.cells[0].textContent);b.dataset.row=card+"/"+row;b.title="Show the details";tr.cells[0].replaceChildren(b);tr.className="open"+(seen&&seen.card==card&&seen.row==row?" sel":"");tr.onclick=()=>show(card,row,b.textContent)}
+    tb.append(tr)}
    if(!p.rows.length){const tr=el("tr"),td=el("td","","Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}
    t.append(th,tb);s.append(t);c.append(s)}
-  $("grid").insertBefore(c,$("busy"))})}
+  $("grid").insertBefore(c,$("busy"));const s=c.querySelector(".scroll");if(s)s.scrollTop=tops[card]||0});
+ if(at)rowButton(at)?.focus({preventScroll:true})}
+// the details of one row of a card, beside the page: whatever its program wrote, as facts, graphs, bars, tables and lists
+let seen=null;
+const rowButton=k=>[...document.querySelectorAll("[data-row]")].find(b=>b.dataset.row==k), units={number:short,bytes:size,"bytes/s":rate,percent:pct};
+function show(card,row,name){if(seen&&seen.card==card&&seen.row==row)return hide();seen={card,row,name,d:null,at:-1};$("dw-title").textContent=name;$("dw-note").textContent="Loading…";$("dw").replaceChildren();$("dw").scrollTop=0;$("drawer").hidden=false;panels();$("dw-close").focus();detail()}
+function hide(){if(!seen)return;const k=seen.card+"/"+seen.row;seen=null;$("drawer").hidden=true;panels();rowButton(k)?.focus({preventScroll:true})}
+async function detail(){const s=seen;if(!s)return;const p=D.panels[s.card],now=p?p.updated:0;if(s.at==now)return;
+ try{const r=await fetch(`/dashboard/detail.json?card=${s.card}&row=${encodeURIComponent(s.row)}`,{headers:token?{Authorization:"Bearer "+token}:{}});if(s!=seen)return;
+  if(r.status==404){$("dw-note").textContent=s.d?"No longer on the list · these are the last figures, from "+clock(s.d.updated):"There are no details for this row yet";return}
+  if(!r.ok)throw Error();const d=await r.json();if(s!=seen)return;s.d=d;s.at=now;drawer()
+ }catch{if(s==seen)$("dw-note").textContent="The details could not be read; asking again shortly"}}
+function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=["var(--blue)","var(--orange)"],box=el("div","parts"),later=[],scrolls=[...document.querySelectorAll("#dw .scroll,#dw .tags")].map(e=>e.scrollTop);
+ $("dw-title").textContent=d.title||seen.name;$("dw-note").textContent=[d.note,d.updated?"updated "+clock(d.updated):""].filter(Boolean).join(" · ");
+ for(const p of d.parts||[]){const c=el("section","card"+(p.wide?" wide":"")),h=el("header");if(p.title){h.append(el("h3","",p.title));if(p.note)h.append(el("small","",p.note));c.append(h)}
+  if(p.numbers){const x=el("div","now");x.style.margin=0;for(const[a,b]of p.numbers){const y=el("div");y.append(el("b","",typeof b=="number"?nf.format(b):b),el("span","",a));x.append(y)}c.append(x)}
+  if(p.facts){const x=el("dl");for(const[a,b]of p.facts)x.append(el("dt","",a),el("dd","",typeof b=="number"?nf.format(b):b));c.append(x)}
+  const legend=(names,last)=>{const x=el("div","now");names.forEach((nm,i)=>{const y=el("div"),s=el("span"),k=el("i");k.style.background=C[i%2];s.append(k,nm);if(last)y.append(el("b","",last[i]));y.append(s);x.append(y)});return x};
+  if(p.series){const f=units[p.unit]||short,se=p.series.slice(0,2),end=H.rows.at(-1),first=H.rows.find(r=>se.some(s=>r[s[1]]!=null)),pl=el("div","plot");c.append(legend(se.map(s=>s[0]),se.map(s=>end&&end[s[1]]!=null?f(end[s[1]]):"–")),pl);
+   later.push(()=>plot(pl,se.map((s,i)=>[s[0].toLowerCase(),C[i],r=>r[s[1]]]),f,0,{rows:H.rows,start:first?Math.min(first[0],end[0]-600):d.updated-600,end:end?end[0]:d.updated}))}
+  if(p.bars){const x=el("div","bars");c.append(legend(p.parts||[]),x);bars(x,p.bars.map(([nm,...v])=>[nm,v.slice(0,2).map((y,i)=>[y,C[i],(p.parts||[])[i]||""])]),n)}
+  if(p.columns){const s=el("div","scroll"),t=el("table"),num=i=>p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",x)));th.append(hd);
+   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":i?"l":"l t",typeof v=="number"?nf.format(v):v)));tb.append(tr)}
+   if(!p.rows.length){const tr=el("tr"),td=el("td","",p.none||"Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}t.append(th,tb);s.append(t);c.append(s)}
+  if(p.list){const x=el("div","tags");x.tabIndex=0;x.append(...p.list.map(v=>el("span","",v)));c.append(p.list.length?x:el("p","none",p.none||"Nothing to show"))}
+  box.append(c)}
+ $("dw").replaceChildren(box);later.forEach(f=>f());document.querySelectorAll("#dw .scroll,#dw .tags").forEach((e,i)=>e.scrollTop=scrolls[i]||0);$("dw").scrollTop=top}
 function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||[0,0,0,0,0,0,0,0,0,0],st=D.history.step;
  const fresh=D.history.notes.length>0;
  dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1),v]),["Being fetched now",n(D.in_flight)]]);
@@ -216,17 +262,18 @@ async function load(){
  try{const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
   const r=await fetch("/dashboard.json",{signal:c.signal,headers:token?{Authorization:"Bearer "+token}:{}});
   if(r.status==401){clearTimeout(t);$("ask").hidden=false;$("grid").hidden=true;say("Token needed","warn");token="";return false}
-  if(!r.ok)throw Error("status "+r.status);D=await r.json();clearTimeout(t);bad=0;$("ask").hidden=true;$("grid").hidden=false;say("Running · updated "+clock(D.at,{hour:"numeric",minute:"2-digit",second:"2-digit"}));draw()
+  if(!r.ok)throw Error("status "+r.status);D=await r.json();clearTimeout(t);bad=0;$("ask").hidden=true;$("grid").hidden=false;say("Running · updated "+clock(D.at,{hour:"numeric",minute:"2-digit",second:"2-digit"}));draw();detail()
  }catch(e){if(++bad>1||!D)say("No answer from sourcecache"+(D?" since "+clock(D.at):""),"bad")}return true}
 let timer;async function loop(){clearTimeout(timer);const go=document.hidden?true:await load();if(go)timer=setTimeout(loop,10000)}
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)loop()});
 $("ask").onsubmit=e=>{e.preventDefault();token=$("token").value;$("token").value="";loop()};
 $("range").onclick=e=>{const h=e.target.dataset.h;if(h){hours=+h;keep("sc-hours",h);draw()}};
+$("dw-close").onclick=hide;addEventListener("keydown",e=>{if(e.key=="Escape")hide()});
 $("more").onclick=()=>{all=!all;draw()};$("iptab").onclick=()=>{table=!table;draw()};
 function theme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t=="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to the "+(t=="dark"?"light":"dark")+" theme");keep("sc-theme",t)}
 theme(mem("sc-theme")=="light"?"light":"dark");$("theme").onclick=()=>theme(document.documentElement.dataset.theme=="dark"?"light":"dark");
 const links=[...document.querySelectorAll(".side a")];links.forEach(a=>a.onclick=()=>links.forEach(b=>b.classList.toggle("on",b==a)));
-let rs;addEventListener("resize",()=>{clearTimeout(rs);rs=setTimeout(draw,150)});loop();
+let rs;addEventListener("resize",()=>{clearTimeout(rs);rs=setTimeout(()=>{draw();if(seen&&seen.d)drawer()},150)});loop();
 </script>
 </body>
 </html>
