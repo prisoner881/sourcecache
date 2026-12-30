@@ -40,6 +40,7 @@ STORED_FOR = 60.0     # seconds the count of stored answers is good for
 SHARE_FOR = 1.0       # seconds one result serves everybody who asks
 PANEL_BYTES = 256 * 1024
 DETAIL_BYTES = 1024 * 1024
+ACTION_FOR = 900.0    # seconds after which an action that gives no sign of life may be asked for again
 DETAIL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # becomes a file name: no way out of the folder
 FIELDS = ("at", "requests", "hits", "upstream", "refused", "failed", "bytes_in", "bytes_out", "cpu", "memory",
           "opened_in", "opened_out", "open_in", "open_out")  # new ones go to the end: the file of an older version is kept
@@ -287,6 +288,50 @@ class Dashboard:
             return self._read(p.with_name(p.stem + ".d") / (row + ".json"), DETAIL_BYTES)[0]
         except (OSError, ValueError, TypeError, IndexError):
             return None
+
+    # -- buttons -------------------------------------------------------------------------
+    def _action_file(self, card: str, row: str) -> Path | None:
+        if not card.isdecimal() or int(card) >= len(self.config.admin_panels) or not DETAIL_NAME.fullmatch(row):
+            return None
+        p = self.config.admin_panels[int(card)]
+        return p.with_name(p.stem + ".d") / "actions" / (row + ".json")
+
+    async def action(self, card: str, row: str) -> dict | None:
+        """How far the last button pressed for this row is, as the card's program wrote it."""
+        return await asyncio.to_thread(self._action, card, row)
+
+    def _action(self, card: str, row: str) -> dict | None:
+        p = self._action_file(card, row)
+        try:
+            return self._read(p, PANEL_BYTES)[1] if p else None
+        except (OSError, ValueError):
+            return None
+
+    async def ask(self, card: str, row: str, name: str) -> tuple[int, dict]:
+        """A button was pressed: leaves the wish for the card's program, which does it and writes back how it went.
+        Only the actions that the row's details offer. Returns the HTTP status and the answer."""
+        async with self._lock:
+            return await asyncio.to_thread(self._ask, card, row, name)
+
+    def _ask(self, card: str, row: str, name: str) -> tuple[int, dict]:
+        raw = self._detail(card, row)
+        offered = (json.loads(raw).get("actions") or []) if raw else []
+        if not any(isinstance(a, dict) and a.get("name") == name for a in offered):
+            return 404, {"text": "This row does not offer that."}
+        p, last = self._action_file(card, row), self._action(card, row)
+        assert p is not None
+        if last and last.get("state") in ("asked", "working") and time.time() - float(last.get("updated") or 0) < ACTION_FOR:
+            return 409, last
+        want = {"action": name, "state": "asked", "text": "Asked for…", "at": time.time(), "updated": time.time()}
+        try:
+            p.parent.mkdir(exist_ok=True)
+            tmp = p.with_name(p.name + ".ask")
+            tmp.write_text(json.dumps(want))
+            tmp.replace(p)
+        except OSError as e:
+            return 500, {"text": f"The wish could not be written: {e.strerror}"}
+        log.info("dashboard: %s asked for %s", name, row, extra={"event": "action"})
+        return 202, want
 
     def _panels(self) -> list[dict]:
         """The cards of other programs. One that is missing or broken says so on its card and harms nothing."""

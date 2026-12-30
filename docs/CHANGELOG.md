@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.28.0 — 2026-12-30
+
+- **Buttons in the details of a row.** A card's program can offer actions (`actions` in the detail file); the panel asks once more, then leaves the wish in `<card>.d/actions/<row>.json`. The program carries it out and writes back how it went, which the panel shows. sourcecache itself starts and stops nothing.
+- **Changes are accepted from this server's own pages only.** A POST to the admin port that a browser sends for another site, or for a name made to point here, gets 403 (this covers `/purge` and `/prune` too). Programs such as curl are not affected.
+
 ## 0.27.1 — 2026-12-30
 
 - The dashboard's first row holds all four rings: Database moved up beside Memory, and the tiles are narrower, with the numbers below the ring. The CPU and memory graph has the full width.

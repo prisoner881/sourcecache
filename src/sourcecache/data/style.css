@@ -80,6 +80,8 @@ tr.sel,tbody tr.sel:hover{background:var(--track)}
 .parts .scroll{max-height:330px}.parts td.l{white-space:normal;overflow-wrap:anywhere;vertical-align:top}.parts td{vertical-align:top}.parts td.t{white-space:nowrap}
 .parts dl{gap:6px 14px}.parts dd{white-space:normal;overflow-wrap:anywhere}
 .tags{display:flex;flex-wrap:wrap;gap:6px;max-height:210px;overflow:auto}.tags span{background:var(--card2);border-radius:4px;padding:2px 8px;font-size:12px;overflow-wrap:anywhere}
+.acts{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:11px 18px;background:var(--bar);border-bottom:1px solid var(--line)}
+.acts p{margin:0;flex:1 1 260px;color:var(--dim)}.acts p.no{color:var(--bad-text)}.acts p:first-child{flex-basis:100%;color:var(--text)}.acts .btn:disabled{opacity:.45;cursor:default}.acts .go{background:#c0392b;border-color:#c0392b;color:#fff}.acts .go:hover{background:#a93226}
 @media(max-width:700px){.parts{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){#drawer{animation:none}}
 #ask{max-width:430px;margin:15vh auto;}#ask input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:4px;padding:8px;margin:10px 0}

@@ -137,3 +137,35 @@ def test_details_of_a_row(tmp_path, upstream):
                                   (1, "first"), (9, "first"), (-1, "first"), ("x", "first"), ("", "")):
                     assert (await ask(card, row)).status_code == 404, (card, row)
     run(t())
+
+
+def test_buttons_of_a_row(tmp_path, upstream):
+    (tmp_path / "jobs.json").write_text(json.dumps({"columns": ["Name"], "rows": [["a"], ["b"]], "details": ["a", "b"]}))
+    (tmp_path / "jobs.d").mkdir()
+    (tmp_path / "jobs.d" / "a.json").write_text(json.dumps({"actions": [{"name": "stop", "label": "Stop"}]}))
+    (tmp_path / "jobs.d" / "b.json").write_text("{}")
+
+    async def t():
+        async with running(tmp_path, upstream, extra={"admin": {"panels": ["jobs.json"]}}) as (app, c, ports, _):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{ports['admin']}") as a:
+                async def ask(method="POST", card="0", row="a", action="stop", **headers):
+                    return await a.request(method, "/dashboard/action.json", headers=headers,
+                                           params={"card": card, "row": row, "action": action})
+                here = f"http://127.0.0.1:{ports['admin']}"
+                assert (await ask("GET")).status_code == 404
+                # another site, one whose name points here, and a page without an origin of its own
+                for h in ({"Origin": "https://evil.example"}, {"Origin": "null"},
+                          {"Origin": "http://evil.example", "Host": "evil.example"}):
+                    assert (await ask(**h)).status_code == 403
+                    assert (await a.post("/purge?all=1", headers=h)).status_code == 403
+                for bad in ({"action": "erase"}, {"row": "b"}, {"row": "../a"}, {"row": "c"}, {"card": "7"}, {"card": "x"}):
+                    assert (await ask(**bad)).status_code == 404, bad
+                assert not (tmp_path / "jobs.d" / "actions").exists()
+                r = await ask(Origin=here)
+                f = tmp_path / "jobs.d" / "actions" / "a.json"
+                assert r.status_code == 202 and json.loads(f.read_text())["action"] == "stop"
+                assert (await ask()).status_code == 409          # one at a time
+                f.write_text(json.dumps({"action": "stop", "state": "done", "text": "Stopped.", "updated": time.time()}))
+                assert (await ask("GET")).json()["text"] == "Stopped."
+                assert (await ask()).status_code == 202          # a new wish once the last one is done
+    run(t())

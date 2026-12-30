@@ -47,6 +47,7 @@
 </main>
 <aside id="drawer" role="dialog" aria-labelledby="dw-title" tabindex="-1" hidden>
  <header><div><h2 id="dw-title"></h2><small id="dw-note" role="status"></small></div><button class="btn" id="dw-close" aria-label="Close the details">✕</button></header>
+ <div id="dw-do" class="acts" hidden></div>
  <div id="dw"></div>
 </aside>
 <script>
@@ -118,13 +119,26 @@ function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.ma
 // the details of one row of a card, beside the page: whatever its program wrote, as facts, graphs, bars, tables and lists
 let seen=null;
 const rowButton=k=>[...document.querySelectorAll("[data-row]")].find(b=>b.dataset.row==k), units={number:short,bytes:size,"bytes/s":rate,percent:pct};
-function show(card,row,name){if(seen&&seen.card==card&&seen.row==row)return hide();seen={card,row,name,d:null,at:-1};$("dw-title").textContent=name;$("dw-note").textContent="Loading…";$("dw").replaceChildren();$("dw").scrollTop=0;$("drawer").hidden=false;panels();$("dw-close").focus();detail()}
+function show(card,row,name){if(seen&&seen.card==card&&seen.row==row)return hide();seen={card,row,name,d:null,at:-1};$("dw-title").textContent=name;$("dw-note").textContent="Loading…";$("dw-do").hidden=true;$("dw").replaceChildren();$("dw").scrollTop=0;$("drawer").hidden=false;panels();$("dw-close").focus();detail()}
 function hide(){if(!seen)return;const k=seen.card+"/"+seen.row;seen=null;$("drawer").hidden=true;panels();rowButton(k)?.focus({preventScroll:true})}
 async function detail(){const s=seen;if(!s)return;const p=D.panels[s.card],now=p?p.updated:0;if(s.at==now)return;
  try{const r=await fetch(`/dashboard/detail.json?card=${s.card}&row=${encodeURIComponent(s.row)}`,{headers:token?{Authorization:"Bearer "+token}:{}});if(s!=seen)return;
-  if(r.status==404){$("dw-note").textContent=s.d?"No longer on the list · these are the last figures, from "+clock(s.d.updated):"There are no details for this row yet";return}
-  if(!r.ok)throw Error();const d=await r.json();if(s!=seen)return;s.d=d;s.at=now;drawer()
+  if(r.status==404){if(s.d){s.d.actions=s.asked&&s.asked.text?s.d.actions:[];acts();for(const b of $("dw-do").querySelectorAll("button"))b.disabled=true}$("dw-note").textContent=s.d?"No longer on the list · these are the last figures, from "+clock(s.d.updated):"There are no details for this row yet";return}
+  if(!r.ok)throw Error();const d=await r.json();if(s!=seen)return;s.d=d;s.at=now;drawer();if(!s.asked){s.asked={};progress()}else acts()
  }catch{if(s==seen)$("dw-note").textContent="The details could not be read; asking again shortly"}}
+// buttons: what the row's program offers; each asks once more before anything happens
+const post=(m,s,a)=>fetch("/dashboard/action.json?"+new URLSearchParams({card:s.card,row:s.row,...(a?{action:a}:{})}),{method:m,headers:token?{Authorization:"Bearer "+token}:{}});
+const going=s=>s.asked&&["asked","working"].includes(s.asked.state)&&D.at-s.asked.updated<900;
+async function progress(){const s=seen;if(!s)return;try{const r=await post("GET",s);if(s!=seen)return;if(r.ok){const was=s.asked.state;s.asked=await r.json();if(was!=s.asked.state)s.sure=null}}catch{}
+ if(s!=seen)return;acts();clearTimeout(s.wait);if(going(s))s.wait=setTimeout(progress,1500)}
+function acts(){const s=seen,box=$("dw-do"),A=s.d&&s.d.actions||[],q=s.asked||{},busy=going(s),held=document.activeElement&&box.contains(document.activeElement)?document.activeElement.dataset.act:null;
+ box.hidden=!A.length;if(!A.length)return;const out=[],b=(t,k,f,off)=>{const x=el("button","btn",t);x.dataset.act=k;x.disabled=!!off;x.onclick=f;out.push(x);return x};
+ if(s.sure&&!busy){const a=s.sure;out.push(el("p","",a.text||a.label+"?"));b("Yes, "+a.label.toLowerCase(),"yes",async()=>{s.sure=null;s.asked={state:"asked",text:"Asking…",updated:D.at,action:a.name};acts();
+   try{const r=await post("POST",s,a.name);s.asked=await r.json();if(!r.ok&&r.status!=409)s.asked={state:"failed",text:s.asked.text||"It could not be asked for.",updated:D.at}}catch{s.asked={state:"failed",text:"sourcecache did not answer; nothing was asked for.",updated:D.at}}
+   if(s==seen){acts();progress()}}).classList.add("go");b("Cancel","no",()=>{s.sure=null;acts()})}
+ else{for(const a of A)b(a.label,a.name,()=>{s.sure=a;acts();box.querySelector("[data-act=no]").focus()},busy);
+  if(q.text&&D.at-q.updated<86400){const p=el("p",q.state=="failed"?"no":q.state=="done"?"yes":"",(A.find(a=>a.name==q.action)||{label:""}).label+": "+q.text+(q.state=="done"||q.state=="failed"?" ("+until(q.updated)+")":""));p.setAttribute("role","status");out.push(p)}}
+ box.replaceChildren(...out);if(held)box.querySelector(`[data-act="${CSS.escape(held)}"]:not(:disabled)`)?.focus()}
 function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=["var(--blue)","var(--orange)"],box=el("div","parts"),later=[],scrolls=[...document.querySelectorAll("#dw .scroll,#dw .tags")].map(e=>e.scrollTop);
  $("dw-title").textContent=d.title||seen.name;$("dw-note").textContent=[d.note,d.updated?"updated "+clock(d.updated):""].filter(Boolean).join(" · ");
  for(const p of d.parts||[]){const c=el("section","card"+(p.wide?" wide":"")),h=el("header");if(p.title){h.append(el("h3","",p.title));if(p.note)h.append(el("small","",p.note));c.append(h)}

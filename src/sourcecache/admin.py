@@ -9,6 +9,7 @@
     GET  /debug/memory              JSON: table sizes, process size, top allocations (SOURCECACHE_TRACEMALLOC=1)
     GET  /stats                     JSON: per-source hits, misses, upstream requests saved, stored
                                     entries and bytes; per-interface requests, 429s, errors; resting hosts
+    GET, POST /dashboard/action.json?card=N&row=NAME[&action=NAME]   how a button's action is going; press it
     GET  /ca.pem                    the CA certificate tools must trust
     POST /purge?source=NAME         delete cached answers by source, host or key (hex), or all=1
          /purge?host=HOST
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import logging
 from urllib.parse import parse_qs, urlsplit
@@ -91,6 +93,22 @@ class AdminServer:
                 pass
         finally:
             writer.close()
+
+    @staticmethod
+    def _from_elsewhere(head: httpio.RequestHead) -> bool:
+        """A browser names the page a POST comes from. Only this server's own pages may change anything: no other
+        site open in the browser, also not one whose name was made to point here (so the host must be an address)."""
+        origin = head.header("origin")
+        if not origin:
+            return False  # not a browser
+        host = head.header("host")
+        name = urlsplit("//" + host).hostname or ""
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            if name != "localhost":
+                return True
+        return origin not in (f"http://{host}", f"https://{host}")
 
     def _memory(self) -> dict:
         """What the service holds in memory: its tables' sizes, the process's size, and with
@@ -161,6 +179,8 @@ class AdminServer:
                                                              *PAGE_HEADERS], page(path[1:]), keep_alive=False)
         if not self._authorized(head):
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])
+        if head.method == "POST" and self._from_elsewhere(head):
+            return await httpio.simple(writer, 403, "not from another site\n")
         if path == "/stats" and head.method == "GET":
             body = json.dumps(await self.service.stats(), indent=2, sort_keys=True) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")
@@ -173,6 +193,15 @@ class AdminServer:
                 return await httpio.simple(writer, 404, "no details for this row\n")
             return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
                                                body, keep_alive=False)
+        if path == "/dashboard/action.json" and head.method in ("GET", "POST"):
+            card, row = q.get("card", ""), q.get("row", "")
+            if head.method == "POST":
+                status, answer = await self.dashboard.ask(card, row, q.get("action", ""))
+            else:
+                answer = await self.dashboard.action(card, row)
+                status, answer = (200, answer) if answer else (404, {"text": "Nothing was asked for."})
+            return await httpio.write_response(writer, status, [("Content-Type", "application/json"), *PAGE_HEADERS],
+                                               json.dumps(answer).encode(), keep_alive=False)
         if path == "/logs.json" and head.method == "GET":
             from . import __version__
             number = {k: int(q[k]) for k in ("limit", "offset") if q.get(k, "").isdecimal() and len(q[k]) < 10}
