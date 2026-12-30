@@ -9,6 +9,7 @@ listen:
 
 admin:
   token: change-me              # required by everything but /healthz when set
+  # panels: [jobs.json]        # cards other programs add to the dashboard, see README
 
 ca:
   cert: ca/sourcecache-ca.pem   # created by 'sourcecache init-ca'; relative to this file

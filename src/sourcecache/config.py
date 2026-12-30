@@ -174,6 +174,7 @@ class Config:
     tls_listen: tuple[str, int] | None = None
     admin_listen: tuple[str, int] | None = ("127.0.0.1", 8099)
     admin_token: str | None = None
+    admin_panels: list[Path] = field(default_factory=list)  # cards other programs add to the dashboard (dashboard.py)
 
     ca_cert: Path = Path("ca/sourcecache-ca.pem")
     ca_key: Path = Path("ca/sourcecache-ca.key")
@@ -388,6 +389,8 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.use_log = Path(str(raw_use)).expanduser() if (raw_use := listen.get("use_log")) else None
     c.admin_listen = host_port(listen["admin"]) if listen.get("admin") else None
     c.admin_token = (merged.get("admin", {}) or {}).get("token") or None
+    c.admin_panels = [(base_dir / Path(str(p)).expanduser()).resolve()
+                      for p in (merged.get("admin", {}) or {}).get("panels") or []]
 
     ca = merged.get("ca", {}) or {}
     c.ca_cert = (base_dir / ca.get("cert", c.ca_cert)).resolve()

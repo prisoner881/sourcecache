@@ -1,6 +1,8 @@
 """Admin endpoint: health, statistics, purge, prune and the CA certificate.
 
     GET  /healthz                   "ok" (never needs the token)
+    GET  /dashboard                 a page with graphs of all this, for a browser (/ leads there)
+    GET  /dashboard.json            the figures behind it
     GET  /debug/memory              JSON: table sizes, process size, top allocations (SOURCECACHE_TRACEMALLOC=1)
     GET  /stats                     JSON: per-source hits, misses, upstream requests saved, stored
                                     entries and bytes; per-interface requests, 429s, errors; resting hosts
@@ -11,7 +13,7 @@
          /purge?all=1
     POST /prune                     delete expired answers now
 
-With ``admin.token`` set, every path but /healthz needs ``Authorization: Bearer <token>``.
+With ``admin.token`` set, every path but /healthz, /discover and the empty page needs ``Authorization: Bearer <token>``.
 """
 
 from __future__ import annotations
@@ -25,9 +27,17 @@ from urllib.parse import parse_qs, urlsplit
 from . import httpio
 from .certs import Authority
 from .config import Config
+from .dashboard import Dashboard, page
 from .service import CacheService
 
 log = logging.getLogger(__name__)
+
+PAGE_HEADERS = [
+    ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';"
+                                " connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none';"
+                                " frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store"),
+]
 
 
 class AdminServer:
@@ -36,10 +46,12 @@ class AdminServer:
         self.service = service
         self.ca = authority
         self.server: asyncio.base_events.Server | None = None
+        self.dashboard = Dashboard(config, service)
 
     async def start(self) -> None:
         if not self.config.admin_listen:
             return
+        await self.dashboard.start()
         host, port = self.config.admin_listen
         self.server = await asyncio.start_server(self._client, host, port)
         log.info("admin endpoint on http://%s:%d/", host, port)
@@ -47,6 +59,7 @@ class AdminServer:
     async def close(self) -> None:
         if self.server:
             await httpio.stop_servers([self.server])
+        await self.dashboard.close()
 
     def _authorized(self, head: httpio.RequestHead) -> bool:
         if not self.config.admin_token:
@@ -134,11 +147,19 @@ class AdminServer:
         if path == "/discover" and head.method == "GET":  # no token: nothing secret, and tools need it first
             body = json.dumps(self._discover(q.get("as", "")), indent=2) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")
+        if path == "/" and head.method == "GET":
+            return await httpio.simple(writer, 302, "", extra=[("Location", "/dashboard")])
+        if path == "/dashboard" and head.method == "GET":  # holds no figures: it asks for the token itself
+            return await httpio.write_response(writer, 200, [("Content-Type", "text/html; charset=utf-8"),
+                                                             *PAGE_HEADERS], page(), keep_alive=False)
         if not self._authorized(head):
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])
         if path == "/stats" and head.method == "GET":
             body = json.dumps(await self.service.stats(), indent=2, sort_keys=True) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")
+        if path == "/dashboard.json" and head.method == "GET":
+            return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
+                                               await self.dashboard.figures(), keep_alive=False)
         if path == "/debug/memory" and head.method == "GET":
             body = json.dumps(self._memory(), indent=1) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")

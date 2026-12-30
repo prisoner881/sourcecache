@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sourcecache dashboard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230095d5'/%3E%3Cpath d='M4 5h8M4 8h8M4 11h5' stroke='%23fff' stroke-width='1.6'/%3E%3C/svg%3E">
+<style>
+:root{--bg:#1e1e1e;--bar:#171717;--card:#282828;--card2:#313131;--line:#3b3b3b;--text:#fff;--dim:#b0b0b0;
+ --blue:#0095d5;--orange:#e76624;--track:#17405a;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d;--hover:rgba(255,255,255,.05);color-scheme:dark}
+:root[data-theme=light]{--bg:#f2f2f2;--bar:#fff;--card:#fff;--card2:#f3f5f6;--line:#dcdcdc;--text:#1c1c1c;--dim:#5c5c5c;
+ --blue:#0083bd;--orange:#d9561a;--track:#cfe8f4;--hover:rgba(0,0,0,.04);color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "IBM Plex Sans",Inter,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.side{position:fixed;inset:0 auto 0 0;width:208px;background:var(--bar);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.brand{height:56px;display:flex;align-items:center;gap:10px;padding:0 18px;font-size:17px;font-weight:600}
+.brand svg{width:22px;height:22px;flex:none}
+.side a{display:flex;align-items:center;gap:12px;padding:11px 18px;color:var(--dim);text-decoration:none;border-left:3px solid transparent}
+.side a:hover{background:var(--hover);color:var(--text)}
+.side a.on{color:var(--text);border-left-color:var(--blue);background:var(--hover)}
+.side a svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;flex:none}
+.side footer{margin-top:auto;padding:14px 18px;color:var(--dim);font-size:12px}
+main{margin-left:208px;padding:0 20px 40px;max-width:1900px}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 0}
+h1{font-size:22px;font-weight:500;margin:0 auto 0 0}
+.state{display:flex;align-items:center;gap:7px;color:var(--dim)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--good);flex:none}
+.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.seg{display:flex;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.seg button{background:none;border:0;padding:6px 13px;color:var(--dim);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--blue);color:#fff}
+:root[data-theme=light] .seg button[aria-pressed=true]{background:#00699a}
+.btn{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:6px 12px;cursor:pointer}
+.btn:hover{background:var(--card2)}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.card{background:var(--card);border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.35);padding:16px 18px;min-width:0;display:flex;flex-direction:column;scroll-margin-top:76px}
+.w2{grid-column:span 2}.w3{grid-column:span 3}.w4{grid-column:1/-1}
+.card>header{display:flex;align-items:baseline;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+h2{font-size:16px;font-weight:600;margin:0}
+header small{color:var(--dim);font-size:12px}
+header .btn{margin-left:auto;padding:3px 10px;font-size:12px}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:7px 16px}
+dt{color:var(--dim)}dd{margin:0;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gauge{display:flex;align-items:center;gap:12px 18px;flex:1;flex-wrap:wrap}
+.gauge svg{width:128px;height:128px;flex:none;margin:auto}
+.gauge dl{flex:1 0 auto;min-width:140px}
+.gauge text{fill:var(--text);text-anchor:middle}
+.now{display:flex;gap:26px;flex-wrap:wrap;margin-bottom:8px}
+.now div{display:grid}.now b{font-size:21px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.25}
+.now span{color:var(--dim);font-size:12px;display:flex;align-items:center;gap:6px}
+.now i{width:14px;height:3px;border-radius:2px}
+.plot{position:relative;height:190px}
+.plot svg{display:block;width:100%;height:100%;overflow:visible}
+.plot text{fill:var(--dim);font-size:11px}
+.tip{position:absolute;pointer-events:none;background:var(--bar);border:1px solid var(--line);border-radius:4px;padding:7px 10px;font-size:12px;white-space:nowrap;z-index:9;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+.tip p{margin:0;color:var(--dim);display:flex;align-items:center;gap:7px}.tip b{color:var(--text)}.tip i{width:12px;height:3px;border-radius:2px}
+.scroll{overflow:auto;max-height:430px}.extra .scroll{max-height:330px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th{position:sticky;top:0;background:var(--card);color:var(--dim);font-weight:500;font-size:12px;text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th button{background:none;border:0;padding:0;cursor:pointer;color:inherit;font-weight:500}
+th button:hover{color:var(--text)}
+td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+td.l,th.l{text-align:left}
+tbody tr:hover{background:var(--hover)}tbody tr:last-child td{border-bottom:0}
+.bar{display:inline-block;vertical-align:middle;width:84px;height:8px;border-radius:4px;background:var(--track);margin-right:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--blue);border-radius:0 4px 4px 0}
+.q{display:inline-block;min-width:38px}
+.bars{display:grid;grid-template-columns:auto 1fr auto;gap:9px 12px;align-items:center}
+.bars span{white-space:nowrap}.bars b{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.bars div{display:flex;gap:2px;height:16px;min-width:0}.bars div:hover{filter:brightness(1.15)}
+.bars i{display:block;height:100%;min-width:0}.bars i:last-child{border-radius:0 4px 4px 0}
+.ips{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:8px}
+.ip{background:var(--card2);border-radius:4px;padding:8px 10px;border-left:3px solid var(--good)}
+.ip.warn{border-left-color:var(--warn)}.ip b{display:block;font-weight:600}.ip span{color:var(--dim);font-size:12px;display:block}
+.none{color:var(--dim);margin:0}
+#ask{max-width:430px;margin:15vh auto;}#ask input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:4px;padding:8px;margin:10px 0}
+[hidden]{display:none!important}
+@media(max-width:1250px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.w3{grid-column:1/-1}}
+@media(max-width:820px){.side{display:none}main{margin:0;padding:0 12px 30px}.grid{grid-template-columns:minmax(0,1fr)}.w2,.w3{grid-column:auto}}
+</style>
+</head>
+<body>
+<nav class="side" aria-label="Sections">
+ <div class="brand"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="3" fill="#0095d5"/><path d="M4 5h8M4 8h8M4 11h5" stroke="#fff" stroke-width="1.6"/></svg>sourcecache</div>
+ <a href="#overview" class="on"><svg viewBox="0 0 20 20"><path d="M3 3h6v8H3zM11 3h6v5h-6zM11 10h6v7h-6zM3 13h6v4H3z"/></svg>Dashboard</a>
+ <a href="#network"><svg viewBox="0 0 20 20"><path d="M6 16V4M3 7l3-3 3 3M14 4v12M11 13l3 3 3-3"/></svg>Network</a>
+ <a href="#sources"><svg viewBox="0 0 20 20"><path d="M3 5c0-3 14-3 14 0v10c0 3-14 3-14 0zM3 5c0 3 14 3 14 0M3 10c0 3 14 3 14 0"/></svg>Sources</a>
+ <a href="#addresses"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c-5 5-5 9 0 14M10 3c5 5 5 9 0 14"/></svg>Public IPs</a>
+ <a href="#resting"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/></svg>Resting hosts</a>
+ <footer id="foot"></footer>
+</nav>
+<main>
+ <div class="top"><h1>Dashboard</h1>
+  <span class="state" role="status"><span class="dot" id="dot"></span><span id="state">Loading…</span></span>
+  <div class="seg" id="range" role="group" aria-label="Time shown in the graphs"><button data-h="1">1 hour</button><button data-h="6">6 hours</button><button data-h="24">24 hours</button></div>
+  <button class="btn" id="theme">Light</button></div>
+ <form id="ask" class="card" hidden><h2>This sourcecache asks for a token</h2><label>Admin token<input type="password" id="token" autocomplete="off"></label><button class="btn">Open the dashboard</button></form>
+ <div class="grid" id="grid" hidden>
+  <section class="card" id="overview"><header><h2>Service</h2></header><dl id="service"></dl></section>
+  <section class="card"><header><h2>Answered from cache</h2><small>since the start</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-hit" role="img"></svg><dl id="d-hit"></dl></div></section>
+  <section class="card"><header><h2>CPU</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-cpu" role="img"></svg><dl id="d-cpu"></dl></div></section>
+  <section class="card"><header><h2>Memory</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-mem" role="img"></svg><dl id="d-mem"></dl></div></section>
+  <section class="card w2"><header><h2>Requests</h2><small>per minute</small></header><div class="now" id="n-req"></div><div class="plot" id="p-req"></div></section>
+  <section class="card w2" id="network"><header><h2>Network</h2><small>all outbound interfaces together</small></header><div class="now" id="n-net"></div><div class="plot" id="p-net"></div></section>
+  <section class="card w2"><header><h2>Refused and failed</h2><small>outbound requests per minute</small></header><div class="now" id="n-bad"></div><div class="plot" id="p-bad"></div></section>
+  <section class="card"><header><h2>CPU and memory</h2><small>% in use</small></header><div class="now" id="n-use"></div><div class="plot" id="p-use"></div></section>
+  <section class="card"><header><h2>Database</h2></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-disk" role="img"></svg><dl id="d-disk"></dl></div></section>
+  <section class="card w2" id="busy"><header><h2>Busiest sources</h2><small>requests since the start</small></header><div class="now" id="n-busy"></div><div class="bars" id="b-busy"></div></section>
+  <section class="card w2"><header><h2>What fills the database</h2><small>compressed size of the stored answers</small></header><div class="now" id="n-fill"></div><div class="bars" id="b-fill"></div></section>
+  <section class="card w4" id="sources"><header><h2>Sources</h2><small>since the start</small><button class="btn" id="more"></button></header><div class="scroll"><table id="t-src"></table></div></section>
+  <section class="card w4" id="addresses"><header><h2>Public IPs</h2><small id="ipnote"></small><button class="btn" id="iptab"></button></header><div class="ips" id="ips"></div><div class="scroll" id="iptable" hidden><table id="t-ip"></table></div></section>
+  <section class="card w2" id="resting"><header><h2>Resting hosts</h2><small id="restnote"></small></header><div class="scroll" style="max-height:320px"><table id="t-rest"></table></div></section>
+  <section class="card w2"><header><h2>Requests with a key</h2><small>one key, one address</small></header><div class="scroll" style="max-height:320px"><table id="t-key"></table></div></section>
+ </div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), S="http://www.w3.org/2000/svg", mem=k=>{try{return localStorage.getItem(k)}catch{return null}}, keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+let D=null, hours=+(mem("sc-hours")||1), all=false, table=false, token="", bad=0;
+const sorts={"t-src":[1,-1],"t-ip":[0,1]};
+const nf=new Intl.NumberFormat("en-US"), n=x=>nf.format(Math.round(x));
+const short=x=>x>=1e10?n(x/1e9)+"B":x>=1e6?(x/1e6).toFixed(1)+"M":x>=1e5?n(x/1e3)+"K":n(x);
+function size(b){if(b==null)return "–";const u=["B","KB","MB","GB","TB"];let i=0;while(b>=1000&&i<4){b/=1000;i++}return (i&&b<100?b.toFixed(b<10?2:1):n(b))+" "+u[i]}
+const rate=b=>size(b)+"/s", pct=x=>(x<10&&x>0?x.toFixed(1):Math.round(x))+"%";
+function span(s){s=Math.round(s);if(s<60)return s+" s";const m=Math.floor(s/60);if(m<60)return m+" min";const h=Math.floor(m/60);return h<48?h+" h "+m%60+" min":Math.floor(h/24)+" d "+h%24+" h"}
+const clock=(t,o={hour:"numeric",minute:"2-digit"})=>new Date(t*1e3).toLocaleTimeString("en-US",o);
+const until=t=>new Date(t*1e3).toDateString()==new Date(D.at*1e3).toDateString()?clock(t):new Date(t*1e3).toLocaleString("en-US",{weekday:"short",hour:"numeric",minute:"2-digit"});
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function sv(t,a,x){const e=document.createElementNS(S,t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;return e}
+function dl(id,rows){$(id).replaceChildren(...rows.flatMap(([a,b])=>[el("dt","",a),el("dd","",b)]))}
+function gauge(id,p,label,level){ // a ring: severity only where a high value is bad
+ const c=2*Math.PI*50,v=Math.max(0,Math.min(100,p||0)),col=!level?"var(--blue)":v>=95?"var(--bad)":v>=85?"var(--warn)":"var(--blue)";
+ const s=$(id);s.setAttribute("aria-label",label+" "+pct(v));
+ s.replaceChildren(sv("circle",{cx:60,cy:60,r:50,fill:"none",stroke:"var(--track)","stroke-width":11}),
+  ...(v>0?[sv("circle",{cx:60,cy:60,r:50,fill:"none",stroke:col,"stroke-width":11,"stroke-dasharray":`${c*v/100} ${c}`,transform:"rotate(-90 60 60)"})]:[]),
+  sv("text",{x:60,y:67,"font-size":24,"font-weight":600},p==null?"–":pct(v)))}
+function nice(m){m/=4;const p=10**Math.floor(Math.log10(Math.max(m,1)));for(const f of p>1?[1,2,2.5,5,10]:[1,2,5,10])if(f*p>=m)return 4*f*p} // four equal, round steps
+function plot(id,series,fmt,fixed){ // series: [name,color,values]; one axis, time along it; averages of 3 or 10 minutes past an hour
+ const box=$(id),W=Math.max(260,box.clientWidth),H=190,L=58,R=8,T=8,B=22,end=D.at,start=end-hours*3600;
+ const k=hours>6?600:hours>1?180:60,groups=new Map();for(const r of D.history.notes)if(r[0]>=start){const q=Math.floor(r[0]/k);groups.has(q)?groups.get(q).push(r):groups.set(q,[r])}
+ const pts=[...groups.values()].map(q=>q[0].map((_,i)=>q.reduce((a,r)=>a+r[i],0)/q.length)), top=fixed||nice(Math.max(1,...series.flatMap(s=>pts.map(s[2]))));
+ const x=t=>L+(W-L-R)*(t-start)/(end-start),y=v=>T+(H-T-B)*(1-Math.min(v,top)/top),g=sv("svg",{viewBox:`0 0 ${W} ${H}`,role:"img","aria-label":series.map(s=>s[0]).join(" and ")+` over ${hours} hours`});
+ for(let i=0;i<=4;i++){const v=top*i/4;g.append(sv("line",{x1:L,x2:W-R,y1:y(v),y2:y(v),stroke:"var(--line)"}),sv("text",{x:L-8,y:y(v)+4,"text-anchor":"end"},fmt(v)))}
+ const nt=W<340?2:W<560?3:6,step=hours*3600/nt;for(let i=0;i<=nt;i++){const t=start+i*step;g.append(sv("text",{x:x(t),y:H-5,"text-anchor":i==0?"start":t>end-60?"end":"middle"},clock(t)))}
+ for(const [,c,f] of series){let d="",a="",run=[];const flush=()=>{if(!run.length)return;const p=run.map(r=>x(r[0]).toFixed(1)+" "+y(f(r)).toFixed(1));d+="M"+p.join("L");if(run.length==1)d+="h.1";a+=`M${x(run[0][0])} ${y(0)}L${p.join("L")}L${x(run.at(-1)[0])} ${y(0)}Z`;run=[]};
+  for(const r of pts){if(run.length&&r[0]-run.at(-1)[0]>k*2.5)flush();run.push(r)}flush();
+  g.append(sv("path",{d:a||"M0 0",fill:c,opacity:.1}),sv("path",{d:d||"M0 0",fill:"none",stroke:c,"stroke-width":2,"stroke-linejoin":"round","stroke-linecap":"round"}))}
+ const hair=sv("line",{y1:T,y2:H-B,stroke:"var(--dim)",visibility:"hidden"}),tip=el("div","tip");tip.hidden=true;g.append(hair);
+ box.onpointermove=e=>{if(!pts.length)return;const px=(e.clientX-box.getBoundingClientRect().left),r=pts.reduce((a,b)=>Math.abs(x(b[0])-px)<Math.abs(x(a[0])-px)?b:a);
+  const X=x(r[0]);hair.setAttribute("x1",X);hair.setAttribute("x2",X);hair.setAttribute("visibility","visible");
+  tip.replaceChildren(el("p","",clock(r[0])+(k>60?" · average of "+k/60+" min":"")),...series.map(([nm,c,f])=>{const p=el("p"),i=el("i");i.style.background=c;p.append(i,el("b","",fmt(f(r))),nm);return p}));tip.hidden=false;
+  tip.style.left=(X>W/2?X-tip.offsetWidth-12:X+12)+"px";tip.style.top="14px"};
+ box.onpointerleave=()=>{tip.hidden=true;hair.setAttribute("visibility","hidden")};
+ if(!pts.length)g.append(sv("text",{x:(L+W)/2,y:H/2,"text-anchor":"middle"},"The first minute is being counted…"));
+ box.replaceChildren(g,tip)}
+function now(id,items){$(id).replaceChildren(...items.map(([v,l,c])=>{const d=el("div"),s=el("span");if(c){const i=el("i");i.style.background=c;s.append(i)}s.append(l);d.append(el("b","",v),s);return d}))}
+function grid(id,cols,rows,opt={}){ // cols: [title,show,left?]; a row holds the raw values, so that sorting is by value
+ const t=$(id),so=sorts[id];if(so)rows=[...rows].sort((a,b)=>(a[so[0]]<b[so[0]]?-1:a[so[0]]>b[so[0]]?1:0)*so[1]);
+ const h=el("tr");cols.forEach(([c,,l],i)=>{const th=el("th",l?"l":"");th.scope="col";if(so){const b=el("button","",c+(so[0]==i?(so[1]>0?" ▲":" ▼"):""));b.onclick=()=>{sorts[id]=so[0]==i?[i,-so[1]]:[i,i?-1:1];draw()};th.setAttribute("aria-sort",so[0]==i?(so[1]>0?"ascending":"descending"):"none");th.append(b)}else th.textContent=c;h.append(th)});
+ const head=el("thead"),body=el("tbody");head.append(h);
+ for(const r of opt.max?rows.slice(0,opt.max):rows){const tr=el("tr");cols.forEach(([,f,l],i)=>{const td=el("td",l?"l":""),v=f?f(r[i],r):r[i];v instanceof Node?td.append(v):td.textContent=v;tr.append(td)});body.append(tr)}
+ t.replaceChildren(head,body);if(!rows.length){const td=el("td","",opt.none||"Nothing to show");td.colSpan=cols.length;const tr=el("tr");tr.append(td);body.append(tr)}}
+function share(v,r){if(v<0)return "–";const f=document.createDocumentFragment(),b=el("span","bar"),i=el("i");i.style.width=v+"%";b.append(i);const q=el("span","q",pct(v));f.append(b,q);return f}
+function bars(id,rows,fmt){ // rows: [name,[[value,color,what]...]]; widths against the longest row
+ const max=Math.max(1,...rows.map(r=>r[1].reduce((a,x)=>a+x[0],0)));
+ $(id).replaceChildren(...rows.flatMap(([nm,parts])=>{const sum=parts.reduce((a,x)=>a+x[0],0),d=el("div");d.title=nm+": "+parts.map(x=>fmt(x[0])+" "+x[2]).join(", ");
+  for(const[v,c]of parts)if(v>0){const i=el("i");i.style.background=c;i.style.width=100*v/max+"%";d.append(i)}return [el("span","",nm),d,el("b","",fmt(sum))]}))}
+function panels(){document.querySelectorAll(".extra").forEach(e=>e.remove());
+ D.panels.forEach(p=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
+  h.append(el("h2","",p.title));h.append(el("small","",(p.note||"")+(p.updated?(p.note?" · ":"")+(age>180?"not updated for "+span(age):"updated "+clock(p.updated)):"")));c.append(h);
+  if(p.facts.length){const d=el("div","now");for(const[a,b]of p.facts){const x=el("div");x.append(el("b","",b),el("span","",a));d.append(x)}c.append(d)}
+  if(p.columns.length){const s=el("div","scroll"),t=el("table"),num=i=>p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");
+   p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",x)));th.append(hd);
+   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v)));tb.append(tr)}
+   if(!p.rows.length){const tr=el("tr"),td=el("td","","Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}
+   t.append(th,tb);s.append(t);c.append(s)}
+  $("grid").insertBefore(c,$("busy"))})}
+function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||[0,0,0,0,0,0,0,0,0,0],st=D.history.step;
+ const fresh=D.history.notes.length>0;
+ dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1),v]),["Being fetched now",n(D.in_flight)]]);
+ gauge("g-hit",t.requests?100*t.hits/t.requests:null,"Answered from cache");
+ dl("d-hit",[["Requests",n(t.requests)],["From cache",n(t.hits)],["Sent out",n(t.upstream)]]);
+ gauge("g-cpu",m.cpu,"CPU in use",1);dl("d-cpu",[["Cores",n(m.cores)],["Load",m.load.toFixed(1)]]);
+ const M=m.memory;gauge("g-mem",M?100*(1-M.available/M.total):null,"Memory in use",1);
+ dl("d-mem",M?[["Total",size(M.total)],["Available",size(M.available)],["sourcecache",size(M.sourcecache)]]:[]);
+ gauge("g-disk",db.disk_total?100*(1-db.disk_free/db.disk_total):null,"Disk in use",1);
+ dl("d-disk",[["Database",size(db.file)],["Answers",n(db.entries)],["Expired, kept",n(db.expired)],["Disk free",size(db.disk_free)]]);
+ const f=(i,k=1)=>r=>r[i]*k,sec=1/st,B="var(--blue)",O="var(--orange)",v=x=>fresh?x:"–";
+ now("n-req",[[v(n(last[2])),"From cache",B],[v(n(last[3])),"Sent out",O]]);plot("p-req",[["from cache",B,f(2)],["sent out",O,f(3)]],short);
+ now("n-net",[[v(rate(last[6]*sec)),"In",B],[v(rate(last[7]*sec)),"Out",O]]);plot("p-net",[["in",B,f(6,sec)],["out",O,f(7,sec)]],rate);
+ now("n-bad",[[v(n(last[5])),"Failed (no connection or answer)",B],[v(n(last[4])),"Refused (limit reached)",O]]);plot("p-bad",[["failed",B,f(5)],["refused",O,f(4)]],short);
+ now("n-use",[[pct(m.cpu),"CPU",B],[M?pct(100*(1-M.available/M.total)):"–","Memory",O]]);plot("p-use",[["CPU",B,f(8)],["memory",O,f(9)]],pct,100);
+ const big=(k,m)=>[...D.sources].sort((a,b)=>b[k]-a[k]).slice(0,m).filter(x=>x[k]>0);
+ now("n-busy",[[pct(t.requests?100*t.hits/t.requests:0),"From cache",B],[pct(t.requests?100*(1-t.hits/t.requests):0),"Not from cache",O]]);
+ bars("b-busy",big("requests",8).map(x=>[x.name,[[x.hits,B,"from cache"],[x.requests-x.hits,O,"not from cache"]]]),n);
+ now("n-fill",[[size(db.stored),"Stored"],[size(db.original),"Before compression"]]);
+ bars("b-fill",big("bytes",8).map(x=>[x.name,[[x.bytes,B,"stored"]]]),size);
+ const src=D.sources.map(s=>[s.name,s.requests,s.requests?100*s.hits/s.requests:-1,s.upstream,s.errors,s.stale,s.entries,s.bytes]),N=12;
+ $("more").hidden=src.length<=N;$("more").textContent=all?"Show the first "+N:"Show all "+src.length;
+ grid("t-src",[["Source"],["Requests",n],["From cache",share],["Sent out",n],["Errors",n],["Old answer stood in",n],["Stored answers",n],["Stored size",size]],src,{max:all?0:N});
+ const I=D.interfaces,num=x=>+(x.name.match(/\d+$/)||[0])[0];
+ $("ipnote").textContent=I.length+" in use · requests since the start, traffic since the machine started";$("iptab").textContent=table?"Show tiles":"Show table";
+ $("ips").hidden=table;$("iptable").hidden=!table;
+ if(!table)$("ips").replaceChildren(...I.map(i=>{const worn=i.requests>50&&i.errors/i.requests>.4,c=el("div","ip"+(worn?" warn":""));c.append(el("b","",i.public_ip||i.name),el("span","",i.name),el("span","",n(i.requests)+" requests"),el("span","","↓ "+size(i.bytes_in)+" in"),el("span","","↑ "+size(i.bytes_out)+" out"));if(worn)c.append(el("span","","⚠ "+pct(100*i.errors/i.requests)+" failed"));return c}));
+ else grid("t-ip",[["Interface",(v,r)=>r[7]],["Public IP",null,1],["Requests",n],["Failed",n],["Refused",n],["In",size],["Out",size]],I.map(i=>[num(i),i.public_ip||"–",i.requests,i.errors,i.rate_limited,i.bytes_in||0,i.bytes_out||0,i.name]));
+ $("restnote").textContent=D.resting_hosts?n(D.resting_hosts)+" asked us to slow down or did not answer"+(D.resting_hosts>D.resting.length?", the first "+D.resting.length+" shown":""):"";
+ grid("t-rest",[["Host"],["Resting on",v=>v+" of "+I.length+" IPs"],["Asked again",(v)=>"by "+until(D.at+v)]],D.resting.map(r=>[r.host,r.addresses,r.seconds]),{none:"No host is resting"});
+ grid("t-key",[["Key"],["Sent",n],["Refused",n],["Resting",v=>v?"until "+until(D.at+v):"no"]],D.keys.map(k=>[k.key,k.sent,k.refused,k.seconds]),{none:"No request with a key yet"});
+ panels();$("foot").textContent="Version "+D.version;
+ document.querySelectorAll("#range button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.h==hours))}
+function say(s,c){$("state").textContent=s;$("dot").className="dot "+(c||"")}
+async function load(){
+ try{const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);
+  const r=await fetch("/dashboard.json",{signal:c.signal,headers:token?{Authorization:"Bearer "+token}:{}});
+  if(r.status==401){clearTimeout(t);$("ask").hidden=false;$("grid").hidden=true;say("Token needed","warn");token="";return false}
+  if(!r.ok)throw Error("status "+r.status);D=await r.json();clearTimeout(t);bad=0;$("ask").hidden=true;$("grid").hidden=false;say("Running · updated "+clock(D.at,{hour:"numeric",minute:"2-digit",second:"2-digit"}));draw()
+ }catch(e){if(++bad>1||!D)say("No answer from sourcecache"+(D?" since "+clock(D.at):""),"bad")}return true}
+let timer;async function loop(){clearTimeout(timer);const go=document.hidden?true:await load();if(go)timer=setTimeout(loop,10000)}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)loop()});
+$("ask").onsubmit=e=>{e.preventDefault();token=$("token").value;$("token").value="";loop()};
+$("range").onclick=e=>{const h=e.target.dataset.h;if(h){hours=+h;keep("sc-hours",h);draw()}};
+$("more").onclick=()=>{all=!all;draw()};$("iptab").onclick=()=>{table=!table;draw()};
+function theme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t=="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to the "+(t=="dark"?"light":"dark")+" theme");keep("sc-theme",t)}
+theme(mem("sc-theme")=="light"?"light":"dark");$("theme").onclick=()=>theme(document.documentElement.dataset.theme=="dark"?"light":"dark");
+const links=[...document.querySelectorAll(".side a")];links.forEach(a=>a.onclick=()=>links.forEach(b=>b.classList.toggle("on",b==a)));
+let rs;addEventListener("resize",()=>{clearTimeout(rs);rs=setTimeout(draw,150)});loop();
+</script>
+</body>
+</html>

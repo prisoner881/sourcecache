@@ -29,7 +29,7 @@ version = { attr = "sourcecache.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-sourcecache = ["data/*.yaml"]
+sourcecache = ["data/*.yaml", "data/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

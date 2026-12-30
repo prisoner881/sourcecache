@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.24.0 — 2026-12-30
+
+- **A dashboard for the browser: `/dashboard` on the admin port** (`/` leads there). Gauges for the hit rate, processor, memory and disk; graphs of requests, network traffic, refusals and failures over the last 1, 6 or 24 hours; charts and a table of the sources; every outbound address; the hosts and keys that rest. It renews itself every ten seconds, dark by default with a light theme. It loads nothing from outside.
+- Its figures (`/dashboard.json`) come from memory, the count of stored answers (once a minute) and the kernel's counters: unlike `/stats` they cost next to nothing. The minutes behind the graphs are kept in `<database>.dashboard.json`, so a restart does not empty them.
+- **Other programs can add a card** (`admin.panels`: JSON files with a title, a few facts and a table).
+
 ## 0.23.5 — 2026-12-30
 
 - **Opening `/stats` no longer stops all lookups for seconds.** Working out how each host behaves (`learned`) from two weeks of records took about seven seconds on a busy cache, on the event loop, where no other request was answered meanwhile. It now runs beside it, and a result is kept for a while when it was slow to make. Right after a start `learned` can be empty until the first result is there.

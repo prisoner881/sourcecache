@@ -211,13 +211,24 @@ crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts 
 |---|---|
 | `GET /healthz` | `ok` (never needs the token) |
 | `GET /stats` | Per source: requests, hits, misses, shared, bypassed, upstream requests, `upstream_saved`, stored entries and bytes, reasons answers weren't stored. Per interface: requests, 429s, errors. Hosts currently resting on an interface. |
+| `GET /dashboard` | A page with gauges, graphs and tables of all this, for a browser (`/` leads there) |
+| `GET /dashboard.json` | The figures behind it, cheap enough to ask every few seconds |
 | `GET /ca.pem` | The CA certificate |
 | `POST /purge?source=…` / `host=…` / `key=<hex>` / `all=1` | Delete cached answers |
 | `POST /prune` | Delete expired answers now |
 
 `GET /discover` needs no token: the proxy, web and DNS addresses, the CA certificate (`ca_pem`) and the refresh header and DNS option. Tools ask it at start-up to use sourcecache with no settings of their own.
 
-With `admin.token` set, send `Authorization: Bearer <token>`.
+With `admin.token` set, send `Authorization: Bearer <token>`. The dashboard page itself comes without it (it holds no figures) and asks for the token.
+
+**A card of your own on the dashboard.** `admin.panels` lists JSON files that other programs write (relative to the configuration file, at most 256 KB each). They are read whenever the page asks; a missing or broken file says so on its card. Replace the file in one step (write a new one, then rename it).
+
+```json
+{"title": "Jobs", "updated": 1767100000, "note": "a line of text", "facts": [["Running", "3"]],
+ "columns": ["Name", "Done"], "rows": [["first", 12], ["second", 7]]}
+```
+
+Everything on the admin port is meant for this machine. To open the dashboard from others, set a token before you let `listen.admin` listen on more than 127.0.0.1.
 
 ## Commands
 
