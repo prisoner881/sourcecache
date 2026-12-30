@@ -92,6 +92,7 @@ class SharedLimit:
     hosts: tuple[str, ...]
     interval: float  # seconds between questions to any of the hosts, from whichever interface
     max_wait: float = 60.0  # a longer queue than this is answered "ask again later" (429)
+    servers: tuple[str, ...] = ()  # patterns: an rdap.* or whois.* host whose name leads to such a server joins
 
 
 @dataclass
@@ -470,12 +471,13 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         if not raw:  # switched off in the user's file
             continue
         hosts = tuple(str(h).lower() for h in raw.get("hosts") or [])
-        if not hosts or seen & set(hosts):
-            raise ConfigError(f"outbound.shared_limits.{name}: list its hosts, each in one group only")
+        servers = tuple(str(h).lower() for h in raw.get("servers") or [])
+        if not (hosts or servers) or seen & set(hosts):
+            raise ConfigError(f"outbound.shared_limits.{name}: list its hosts or servers, each host in one group only")
         seen |= set(hosts)
         c.shared_limits.append(SharedLimit(
             str(name), hosts, duration(raw.get("interval", "1s"), f"outbound.shared_limits.{name}.interval"),
-            duration(raw.get("max_wait", "60s"), f"outbound.shared_limits.{name}.max_wait")))
+            duration(raw.get("max_wait", "60s"), f"outbound.shared_limits.{name}.max_wait"), servers))
 
     if str(merged.get("passthrough", "reject")) != "reject":
         raise ConfigError("passthrough: no longer available. sourcecache serves sources only and never relays "

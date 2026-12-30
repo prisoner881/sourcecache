@@ -489,3 +489,53 @@ def test_shared_limits_are_checked_and_can_be_switched_off(tmp_path):
         config.parse({"outbound": {"shared_limits": {"a": {"hosts": ["x.test"]}, "b": {"hosts": ["x.test"]}}}},
                      base_dir=tmp_path)
     assert config.parse({"outbound": {"shared_limits": {"godaddy": None}}}, base_dir=tmp_path).shared_limits == []
+
+
+def test_another_name_of_the_same_servers_shares_the_limit(tmp_path, upstream, monkeypatch):
+    """rdap.123-reg.co.uk, rdap.meshdigital.com and more are GoDaddy's servers under other names. Asked while GoDaddy
+    had us blocked, each started the 24 hours again: the block of December 24 never ended."""
+    from sourcecache import outbound
+    looked = []
+
+    async def names(host):
+        looked.append(host)
+        return {"rdap.alias.test": ["prod.registrar.test"], "whois.alias.test": ["x.whois.registrar.test."]}.get(host, [host])
+
+    monkeypatch.setattr(outbound, "canonical_names", names)
+    cfg = _backoff_cfg(upstream, shared_limits={"reg": {
+        "hosts": ["crt.sh"], "servers": ["*.registrar.test"], "interval": "10ms"}})
+
+    async def t():
+        async with running(tmp_path, upstream, extra=cfg) as (app, *_):
+            pool, lim = app.pool, app.config.default_limits
+            pool.refused("crt.sh", pool.ifaces[0], 50000, kind="http_429", retry_from="Retry-After")
+            for h in ("rdap.alias.test", "whois.alias.test"):  # first asked while the limit rests
+                with pytest.raises(outbound.AllInterfacesResting) as e:
+                    await pool.acquire(h, lim, set())
+                assert e.value.retry_after > 49000
+            assert await pool.acquire("rdap.other.test", lim, set())  # another registrar is asked as ever
+            assert await pool.acquire("www.alias.test", lim, set())  # and only registrars' servers are looked up
+            await pool.acquire("rdap.other.test", lim, set())
+            assert looked == ["rdap.alias.test", "whois.alias.test", "rdap.other.test"]
+            _awake(app)
+            pool.refused("whois.alias.test", pool.ifaces[0], 40000, kind="whois", retry_from="body")
+            for h in ("crt.sh", "rdap.alias.test"):  # and the other way round
+                with pytest.raises(outbound.AllInterfacesResting):
+                    await pool.acquire(h, lim, set())
+
+    run(t())
+
+
+def test_a_failed_name_lookup_does_not_stop_a_question(tmp_path, upstream, monkeypatch):
+    from sourcecache import outbound
+
+    async def names(host):
+        raise OSError("no answer")
+
+    monkeypatch.setattr(outbound, "canonical_names", names)
+
+    async def t():
+        async with running(tmp_path, upstream) as (app, *_):
+            assert await app.pool.acquire("rdap.some.test", app.config.default_limits, set())
+
+    run(t())

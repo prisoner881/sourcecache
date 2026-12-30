@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 import errno
+import fnmatch
 import hashlib
 import fcntl
 import logging
@@ -59,6 +60,8 @@ BURST_PAUSE = 0.7  # seconds, then twice as long each time: 0.7 + 1.4 + 2.8
 CONNECT_FAILURE_COOLDOWN = 15.0
 UNREACHABLE_TRIES = 4  # interfaces without a connection before a host counts as down (one rescue took three)
 UNREACHABLE_BUDGET = 30.0  # seconds of failed connections per request; tools give up after about 20
+PLACE_FOR = 86400.0  # seconds: how long a registrar host's place (shared limit or not) is kept
+PLACE_TIMEOUT = 3.0
 UNREACHABLE_PAUSE = 60.0  # then, for this long, each request tries one interface only
 MAX_RETRY_AFTER = 3600.0
 LONG_STATED_WAIT = 3600.0  # a wait this long is a quota's reset time, not a guess: not doubled
@@ -227,6 +230,7 @@ class OutboundPool:
         self._host_last: dict[str, float] = {}  # monotonic: when each host (or shared limit) was last asked, from any interface
         self.shared = {h: g for g in config.shared_limits for h in g.hosts}  # host -> the limit it shares with others
         self._queued: Counter = Counter()  # per shared limit: requests waiting for their turn
+        self._placed: dict[str, float] = {}  # hosts looked up for a shared limit's servers -> when to look again
         self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self.connections = Connections()
@@ -428,6 +432,32 @@ class OutboundPool:
         at = int(hashlib.sha256(lane.encode()).hexdigest(), 16) % n if n else 0
         return self.ifaces[at:] + self.ifaces[:at]
 
+    def _members(self, group) -> list[str]:
+        return [h for h, g in self.shared.items() if g is group]
+
+    async def _place(self, host: str) -> None:
+        """A registrar's RDAP or WHOIS host never asked before: where its name leads says whether it belongs to a
+        shared limit (GoDaddy's other brands are aliases of its own servers). It joins the group's rest as well."""
+        if host in self.shared or not host.startswith(("rdap.", "whois.")) or " " in host:
+            return
+        groups = [g for g in self.config.shared_limits if g.servers]
+        if not groups or self._placed.get(host, 0.0) > time.monotonic():
+            return
+        self._placed[host] = time.monotonic() + PLACE_FOR
+        try:
+            names = await asyncio.wait_for(canonical_names(host), PLACE_TIMEOUT)
+        except (OSError, TimeoutError, UnicodeError):
+            self._placed[host] = time.monotonic() + 60
+            return
+        for g in groups:
+            if any(fnmatch.fnmatch(n.rstrip(".").lower(), p) for n in names for p in g.servers):
+                left = max((self.host_rest_until.get(h, 0.0) for h in self._members(g)), default=0.0) - time.monotonic()
+                self.shared[host] = g
+                log.info("%s leads to %s: it shares the limit \"%s\"", host, names[-1], g.name)
+                if left > 0:
+                    self.back_off_host(host, None, f"it shares the limit \"{g.name}\", which rests", first=left, exact=True)
+                return
+
     async def acquire(self, host: str, limits: Limits, tried: set[str], keyed: bool = False) -> OutIface:
         """Wait for an interface that may send to ``host`` now, and claim a slot on it.
         ``keyed``: ``host`` is a key's lane (request); its quota is the key's, so it is not spread.
@@ -439,6 +469,7 @@ class OutboundPool:
         line = self._line.get(host)
         if line is None:
             line = self._line[host] = asyncio.Lock()
+        await self._place(host)
         group = self.shared.get(host)
         if group is not None:
             wait = self._queued[group.name] * group.interval
@@ -805,7 +836,7 @@ class OutboundPool:
         self.rest(host, iface, wait)
         group = self.shared.get(host)
         if group is not None and kind != "connect_error":  # the limit is for all of us: nobody asks any of its hosts
-            for h in group.hosts:
+            for h in self._members(group):
                 self.back_off_host(h, source, "its limit counts all our addresses together", first=wait, exact=True)
         if self.sink is None:
             return
@@ -866,7 +897,7 @@ class OutboundPool:
     def end_host_streak(self, host: str) -> None:
         """The host answered: forget its run of host-wide rests, here and for later processes."""
         group = self.shared.get(host)
-        for h in group.hosts if group is not None else (host,):
+        for h in self._members(group) if group is not None else (host,):
             self._end_streak(h)
 
     def _end_streak(self, host: str) -> None:
@@ -941,6 +972,12 @@ class OutboundPool:
                      for lane in sorted(self.keyed)},
             "rotation": {h: dict(c) for h, c in sorted(self.rotation.items()) if c},
         }
+
+
+async def canonical_names(host: str) -> list[str]:
+    """The name a host's address record is finally found under (the end of its aliases)."""
+    found = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM, flags=socket.AI_CANONNAME)
+    return [x[3] for x in found if x[3]] or [host]
 
 
 def _no_such_name(e: BaseException) -> bool:
