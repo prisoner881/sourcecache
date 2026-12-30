@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.24.1 — 2026-12-30
+
+- **Bulk WHOIS questions are sent with their closing line break.** Hypermass leaves it out after `end`; bgp.tools then waited five seconds for more before it answered, and the address's one slot was taken meanwhile. With 40 scans at once thousands of lookups stood in line and the engines, which wait 10 s, went without. An answer now takes 0.3 s.
+
 ## 0.24.0 — 2026-12-30
 
 - **A dashboard for the browser: `/dashboard` on the admin port** (`/` leads there). Gauges for the hit rate, processor, memory and disk; graphs of requests, network traffic, refusals and failures over the last 1, 6 or 24 hours; charts and a table of the sources; every outbound address; the hosts and keys that rest. It renews itself every ten seconds, dark by default with a light theme. It loads nothing from outside.

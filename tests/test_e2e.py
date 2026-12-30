@@ -496,6 +496,34 @@ def test_whois_listener(tmp_path, upstream, whois_upstream):
 
 
 
+def test_a_bulk_whois_question_gets_its_closing_line_break(tmp_path, upstream):
+    """Hypermass sends "begin\\nIP\\nend" and nothing after it: bgp.tools then waits five seconds before it answers."""
+    got = []
+
+    async def bulk(r, w):
+        got.append(await r.readuntil(b"end\n"))  # like bgp.tools, no answer before the line is complete
+        w.write(b"64500 | 192.0.2.7 | 192.0.2.0/24 | ZZ | none | 2020-01-01 | TEST\n")
+        await w.drain()
+        w.close()
+
+    async def go():
+        srv = await asyncio.start_server(bulk, "127.0.0.1", 0)
+        extra = {"upstream_override": {"whois.bulk.test": f"127.0.0.1:{srv.sockets[0].getsockname()[1]}"},
+                 "whois": {"limits": FAST, "timeout": "3s"}}
+        async with running(tmp_path, upstream, extra=extra) as (app, c, ports, _):
+            for q in (b"begin\n192.0.2.7\nend", b"begin\n192.0.2.8\nend\n"):
+                r, w = await asyncio.open_connection("127.0.0.1", ports["proxy"])
+                w.write(b"CONNECT whois.bulk.test:43 HTTP/1.1\r\n\r\n")
+                await r.readuntil(b"\r\n\r\n")
+                w.write(q)
+                assert b"192.0.2.0/24" in await asyncio.wait_for(r.read(), 10)
+                w.close()
+        srv.close()
+        assert got == [b"begin\n192.0.2.7\nend\n", b"begin\n192.0.2.8\nend\n"]
+
+    run(go())
+
+
 def test_an_expired_whois_answer_stands_in_when_the_server_fails(tmp_path, upstream, whois_upstream):
     async def ask(port, q):
         r, w = await asyncio.open_connection("127.0.0.1", port)

@@ -249,8 +249,10 @@ class WhoisServer:
         t = self.config.whois_timeout
         reader, writer = await self.pool.open_tcp(iface, server, 43, self.config.connect_timeout)
         try:
+            # A bulk block whose "end" has no line break (Hypermass) is answered too, but only after the server has
+            # waited for more: 5.3 s instead of 0.3 at bgp.tools, with the address's only slot taken all the while.
             bulk = raw.lstrip().lower().startswith(b"begin")
-            q = raw if bulk or raw.endswith(b"\n") else raw + b"\r\n"
+            q = raw if raw.endswith(b"\n") else raw + (b"\n" if bulk else b"\r\n")
             writer.write(q)
             await writer.drain()
             out = bytearray()
