@@ -319,7 +319,7 @@ def test_lookups_are_answered_while_old_answers_are_pruned(tmp_path):
             plan = await st._run(lambda: st._db.execute(
                 "EXPLAIN QUERY PLAN SELECT rowid FROM cache_entry WHERE source = 'a'"
                 " AND expires_at <= 1 LIMIT 5").fetchall())
-            assert "COVERING INDEX cache_entry_source_expires" in plan[0][-1]
+            assert "COVERING INDEX cache_entry_count" in plan[0][-1]
         finally:
             await st.close()
 
@@ -991,6 +991,62 @@ def test_the_rotation_history_does_not_delay_the_start(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_stats_does_not_hold_up_lookups(tmp_path, monkeypatch):
+    """What /stats says about each host's behaviour takes seconds to work out on a busy cache; meanwhile no lookup
+    was answered. It is done beside the event loop, and kept for a while."""
+    from sourcecache import learn as learn_module
+    from sourcecache import service as service_module
+    from sourcecache.outbound import OutboundPool
+
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        c = config.load(None)
+        svc = service_module.CacheService(c, st, OutboundPool(c))
+        calls = []
+
+        def slow(rows, began, resets):
+            calls.append(1)
+            time.sleep(0.4)
+            return {"n": len(calls)}
+
+        monkeypatch.setattr(learn_module, "learn", slow)
+        monkeypatch.setattr(service_module, "LEARN_WAIT", 0.1, raising=False)
+        longest, last, stop = 0.0, time.monotonic(), False
+
+        async def beat():
+            nonlocal longest, last
+            while not stop:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                longest, last = max(longest, now - last), now
+
+        b = asyncio.create_task(beat())
+        first = await svc.stats()
+        await asyncio.sleep(0.03)
+        assert longest < 0.25  # the event loop went on
+        assert first["learned"] == {}  # not known yet: /stats does not wait for it
+        await asyncio.sleep(0.5)
+        assert (await svc.stats())["learned"] == {"n": 1}
+        assert (await svc.stats())["learned"] == {"n": 1} and len(calls) == 1  # kept: 50 times what it took
+        stop = True
+        await b
+        await st.close()
+
+    asyncio.run(run())
+
+
+def test_counting_the_answers_reads_only_the_index(tmp_path):
+    async def run():
+        st = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        plan = await st._run(lambda: st._conn().execute(
+            "EXPLAIN QUERY PLAN SELECT source, COUNT(*), SUM(LENGTH(body)), SUM(size), 0, SUM(expires_at <= 1)"
+            " FROM cache_entry GROUP BY source").fetchall())
+        assert "cache_entry_count" in plan[0][-1]
+        await st.close()
+
+    asyncio.run(run())
+
+
 def test_stats_asked_again_meanwhile_is_counted_once(tmp_path):
     """A caller that gives up and asks again must not start another count: they piled up for minutes."""
     from sourcecache.outbound import OutboundPool
@@ -1003,7 +1059,7 @@ def test_stats_asked_again_meanwhile_is_counted_once(tmp_path):
         svc = CacheService(c, st, OutboundPool(c))
         counts, finish = [], asyncio.Event()
 
-        async def count():
+        async def count(hits=True):
             counts.append(1)
             await finish.wait()
             return {}

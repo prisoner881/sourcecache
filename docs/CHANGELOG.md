@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.23.5 — 2026-12-30
+
+- **Opening `/stats` no longer stops all lookups for seconds.** Working out how each host behaves (`learned`) from two weeks of records took about seven seconds on a busy cache, on the event loop, where no other request was answered meanwhile. It now runs beside it, and a result is kept for a while when it was slow to make. Right after a start `learned` can be empty until the first result is there.
+- **The stored answers are counted from an index**: 0.2 seconds instead of 5 for a million answers. The first start builds the index (a few seconds) in place of the one it replaces.
+
 ## 0.23.4 — 2026-12-30
 
 - **Many requests waiting for one slow source no longer hold up everything else.** Each time the source could be asked again, all of them woke up, each compared every interface, and one was sent. With some thousands waiting that took a whole processor core; other lookups timed out, their callers asked again, and the pile grew. Requests for a host now wait in line, first come, first served, and only the first one looks for a free slot. One that has already tried some interfaces waits beside the line, so it cannot hold up those behind it.

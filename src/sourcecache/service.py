@@ -85,12 +85,16 @@ def seconds_until_utc(hour: int, minute: int, now: float | None = None) -> float
     return max(60.0, (nxt - now_dt).total_seconds())
 
 
+LEARN_WAIT = 3.0  # seconds /stats waits for a new result of learned() before it gives the last one
+
+
 async def learned(config: Config, store: Store, days: float = 14) -> dict[str, dict]:
     """What each host seems to do (learn.py), from the outcomes in the cache database."""
     rows, began = await store.outcomes(time.time() - days * 86400)
     resets = {h: s.rate_limit_reset_utc for h in {r[0] for r in rows}
               for s in [config.source_for(h, "/")] if s and s.rate_limit_reset_utc}
-    return learn.learn(rows, began, resets)
+    # seconds of work for two weeks of a busy cache: not on the event loop, where no lookup is answered meanwhile
+    return await asyncio.to_thread(learn.learn, rows, began, resets)
 
 
 def upstream_headers(source: Source | None, headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -203,6 +207,8 @@ class CacheService:
         self._started = time.time()
         self.last_prune: dict | None = None
         self._stats: asyncio.Task | None = None
+        self._learned: tuple[dict, float, float] = ({}, float("-inf"), 0.0)  # result, when, seconds it took
+        self._learning: asyncio.Task | None = None
 
     def m(self, name: str) -> SourceMetrics:
         mm = self.metrics.get(name)
@@ -719,7 +725,7 @@ class CacheService:
         return await asyncio.shield(self._stats)
 
     async def _collect_stats(self) -> dict:
-        stored = await self.store.stats()
+        stored = await self.store.stats(hits=False)
         names = sorted(set(self.metrics) | set(stored))
         return {
             "uptime_seconds": int(time.time() - self._started),
@@ -736,18 +742,38 @@ class CacheService:
             **self.pool.stats(),
             "unavailable": await self.store.availability(),
             "refusals_24h": await self._refusal_summary(time.time() - 86400),
-            "learned": await learned(self.config, self.store),
+            "learned": await self._what_was_learned(),
         }
+
+    async def _what_was_learned(self) -> dict[str, dict]:
+        """learned(), worked out again at once when that is quick, else only when the last result is older than
+        50 times what it took: it covers two weeks and changes slowly. While a new one is in the making the last one is given."""
+        result, at, took = self._learned
+        if (took < 0.2 or time.monotonic() - at > 50 * took) and (self._learning is None or self._learning.done()):
+            async def work() -> None:
+                t = time.monotonic()
+                r = await learned(self.config, self.store)
+                self._learned = (r, time.monotonic(), time.monotonic() - t)
+            self._learning = self._spawn(work())
+        if self._learning is not None and not self._learning.done():
+            await asyncio.wait([self._learning], timeout=LEARN_WAIT)
+        if self._learning is not None and self._learning.done() and not self._learning.cancelled():
+            self._learning.result()
+        return self._learned[0]
 
     async def _refusal_summary(self, since: float) -> list[dict]:
         """Refusals since ``since`` per host, public IP and kind (the rows are in rate_limit_event)."""
-        counts: dict[tuple, dict] = {}
-        for e in await self.store.refusals(since, limit=100_000):
-            k = (e["host"], e["public_ip"] or e["interface"], e["kind"])
-            c = counts.setdefault(k, {"host": k[0], "public_ip": k[1], "kind": k[2], "count": 0, "last": 0.0})
-            c["count"] += 1
-            c["last"] = max(c["last"], e["at"])
-        return sorted(counts.values(), key=lambda c: (c["host"], c["public_ip"], c["kind"]))
+        rows = await self.store.refusals(since, limit=100_000)
+
+        def count() -> list[dict]:
+            counts: dict[tuple, dict] = {}
+            for e in rows:
+                k = (e["host"], e["public_ip"] or e["interface"], e["kind"])
+                c = counts.setdefault(k, {"host": k[0], "public_ip": k[1], "kind": k[2], "count": 0, "last": 0.0})
+                c["count"] += 1
+                c["last"] = max(c["last"], e["at"])
+            return sorted(counts.values(), key=lambda c: (c["host"], c["public_ip"], c["kind"]))
+        return await asyncio.to_thread(count)
 
 
 def _error(e: UpstreamError) -> Answer:

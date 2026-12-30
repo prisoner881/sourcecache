@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS cache_entry (
 CREATE INDEX IF NOT EXISTS cache_entry_expires ON cache_entry (expires_at);
 -- by source, then expiry: pruning reads only the index (a row's expiry lies behind its body, and reading
 -- hundreds of thousands of them from a cold disk took minutes)
-CREATE INDEX IF NOT EXISTS cache_entry_source_expires ON cache_entry (source, expires_at);
+CREATE INDEX IF NOT EXISTS cache_entry_count ON cache_entry (source, expires_at, size, LENGTH(body)); -- also counts them
+DROP INDEX IF EXISTS cache_entry_source_expires;
 DROP INDEX IF EXISTS cache_entry_source;
 CREATE INDEX IF NOT EXISTS cache_entry_host ON cache_entry (host);
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -147,7 +148,7 @@ class Store(Protocol):
                     keep_by_source: dict[str, float] | None = None) -> int: ...
     async def purge(self, *, source: str | None = None, host: str | None = None,
                     key: bytes | None = None, everything: bool = False) -> int: ...
-    async def stats(self) -> dict[str, SourceStats]: ...
+    async def stats(self, hits: bool = True) -> dict[str, SourceStats]: ...
     async def flush_hits(self) -> None: ...
     async def fetched_at(self, key: bytes) -> float | None: ...
     async def get_meta(self, name: str) -> str | None: ...
@@ -324,12 +325,13 @@ class SQLiteStore:
         sql = "DELETE FROM cache_entry" + (" WHERE " + " AND ".join(where) if where else "")
         return await self._run(lambda: self._conn().execute(sql, args).rowcount)
 
-    async def stats(self) -> dict[str, SourceStats]:
+    async def stats(self, hits: bool = True) -> dict[str, SourceStats]:
+        """Per source. Without ``hits`` an index answers it; with them every stored answer is read (seconds)."""
         rows = await self._report(
-            "SELECT source, COUNT(*), SUM(LENGTH(body)), SUM(size), SUM(hits), SUM(expires_at <= ?)"
-            " FROM cache_entry GROUP BY source", (time.time(),))
-        return {src: SourceStats(n, stored or 0, raw or 0, hits or 0, expired or 0)
-                for src, n, stored, raw, hits, expired in rows}
+            "SELECT source, COUNT(*), SUM(LENGTH(body)), SUM(size), %s, SUM(expires_at <= ?)"
+            " FROM cache_entry GROUP BY source" % ("SUM(hits)" if hits else "0"), (time.time(),))
+        return {src: SourceStats(n, stored or 0, raw or 0, used or 0, expired or 0)
+                for src, n, stored, raw, used, expired in rows}
 
     async def flush_hits(self) -> None:
         if not self._hits:
