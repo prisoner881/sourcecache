@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.29.0 — 2026-12-30
+
+- **Hosts that share one limit for all our addresses are treated as one** (`outbound.shared_limits`). GoDaddy counts every address of our network together, over its RDAP and WHOIS servers and Brandsight's: 6 questions a minute, and 10,000 a day, after which it refuses for 24 hours. sourcecache took that for a limit per address, so each refusal was asked again from nine more addresses, on each of the four hosts: thousands of refused questions on December 22 and 23, and refusals only since December 24. Now the four hosts have one pace (a question every 12 seconds), one refusal rests them all until the time it states, and a queue longer than a minute is answered 429 with `Retry-After`.
+
 ## 0.28.2 — 2026-12-30
 
 - **The open details panel follows its file.** It asks for the details every 3 seconds (before: when the card itself had changed) and shows the seconds of the last update. It waits while you point at a graph or have text selected.

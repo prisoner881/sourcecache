@@ -224,7 +224,9 @@ class OutboundPool:
         self.unreachable_until: dict[str, float] = {}  # monotonic: a host no interface could connect to
         self.answered_sink = None  # async callable(host): the host answered, its run of rests is over
         self._sink_tasks: set[asyncio.Task] = set()
-        self._host_last: dict[str, float] = {}  # monotonic: when each host was last asked, from any interface
+        self._host_last: dict[str, float] = {}  # monotonic: when each host (or shared limit) was last asked, from any interface
+        self.shared = {h: g for g in config.shared_limits for h in g.hosts}  # host -> the limit it shares with others
+        self._queued: Counter = Counter()  # per shared limit: requests waiting for their turn
         self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
         self.connections = Connections()
@@ -437,6 +439,17 @@ class OutboundPool:
         line = self._line.get(host)
         if line is None:
             line = self._line[host] = asyncio.Lock()
+        group = self.shared.get(host)
+        if group is not None:
+            wait = self._queued[group.name] * group.interval
+            if wait > group.max_wait:
+                raise AllInterfacesResting(wait)
+            self._queued[group.name] += 1
+            try:
+                async with line:
+                    return await self._acquire(host, limits, tried, keyed)
+            finally:
+                self._queued[group.name] -= 1
         if tried:
             return await self._acquire(host, limits, tried, keyed)
         async with line:
@@ -444,6 +457,8 @@ class OutboundPool:
 
     async def _acquire(self, host: str, limits: Limits, tried: set[str], keyed: bool) -> OutIface:
         cond = self._condition(host)
+        group = self.shared.get(host)
+        pace, every = (group.name, group.interval) if group else (host, limits.total_interval)
         give_up = time.monotonic() + ADDRESS_WAIT
         while True:
             self.refresh_addresses()
@@ -477,9 +492,9 @@ class OutboundPool:
                 best = min(free, key=rank)
                 st = self._st(host, best)
                 wait = max(st.last_start + limits.interval,
-                           self._host_last.get(host, float("-inf")) + limits.total_interval) - now
+                           self._host_last.get(pace, float("-inf")) + every) - now
                 if wait <= 0:
-                    self._host_last[host] = now
+                    self._host_last[pace] = now
                     st.inflight += 1
                     st.last_start = now
                     st.sent += 1
@@ -788,6 +803,10 @@ class OutboundPool:
             iface.rate_limited += 1
             self._st(host, iface).rate_limited += 1
         self.rest(host, iface, wait)
+        group = self.shared.get(host)
+        if group is not None and kind != "connect_error":  # the limit is for all of us: nobody asks any of its hosts
+            for h in group.hosts:
+                self.back_off_host(h, source, "its limit counts all our addresses together", first=wait, exact=True)
         if self.sink is None:
             return
         now = time.time()
@@ -817,7 +836,7 @@ class OutboundPool:
         ``exact``: rest for ``first``, not doubled: a key's quota is back when the source says so.
         Requests that were refused together count once."""
         left = self.host_rest_until.get(host, 0.0) - time.monotonic()
-        if left > 0:
+        if left > 0 and not (exact and first is not None and first > left + 5):  # a longer stated wait counts
             return left
         streak = self.host_streak.get(host, 0) + 1
         self.host_streak[host] = streak
@@ -846,6 +865,11 @@ class OutboundPool:
 
     def end_host_streak(self, host: str) -> None:
         """The host answered: forget its run of host-wide rests, here and for later processes."""
+        group = self.shared.get(host)
+        for h in group.hosts if group is not None else (host,):
+            self._end_streak(h)
+
+    def _end_streak(self, host: str) -> None:
         if self.host_streak.pop(host, None) is None or self.answered_sink is None:
             return
 
@@ -871,7 +895,8 @@ class OutboundPool:
             if iface is not None:
                 st = self._st(host, iface)
                 st.last_start = max(st.last_start, now_m - max(0.0, now_w - used))
-                self._host_last[host] = max(self._host_last.get(host, float("-inf")), st.last_start)
+                pace = self.shared[host].name if host in self.shared else host
+                self._host_last[pace] = max(self._host_last.get(pace, float("-inf")), st.last_start)
 
     def restore_availability(self, rows: list[dict]) -> int:
         """Rest interfaces until the times the database expects hosts to accept them again."""

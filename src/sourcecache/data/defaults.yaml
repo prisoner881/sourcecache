@@ -52,6 +52,14 @@ outbound:
   host_backoff: 30m         # a host that refused every interface tried rests on ALL interfaces this long,
   host_backoff_max: 1d      #   doubling each time it happens again (reset when it answers), up to this
   default_limits: {concurrency: 4, interval: 0s}
+  # Hosts whose limit counts all our addresses together. One pace for all of them, over all interfaces;
+  # one refusal rests them all: asking again from another address only uses up more of the same limit.
+  shared_limits:
+    # GoDaddy (Dec 2026): 6 questions a minute, and 10,000 a day over RDAP and WHOIS together; then it refuses for 24 h
+    godaddy:
+      hosts: [rdap.godaddy.com, whois.godaddy.com, rdap.brandsight.com, whois.brandsight.com]
+      interval: 12s
+      max_wait: 60s           # a longer queue is answered 429 with Retry-After
 
 # user_agent: "Your Company you@example.com"   # replaces a missing or generic client User-Agent
 #   (curl, python-httpx, ...) for every source; a source's own user_agent wins. Set it in your

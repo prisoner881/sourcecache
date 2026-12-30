@@ -85,6 +85,16 @@ class Limits:
 
 
 @dataclass
+class SharedLimit:
+    """Hosts that share one limit, which counts all our addresses together (GoDaddy: four host names)."""
+
+    name: str
+    hosts: tuple[str, ...]
+    interval: float  # seconds between questions to any of the hosts, from whichever interface
+    max_wait: float = 60.0  # a longer queue than this is answered "ask again later" (429)
+
+
+@dataclass
 class Source:
     """One cached source: which requests belong to it and how long answers live."""
 
@@ -203,6 +213,7 @@ class Config:
     read_timeout: float = 120.0
     default_cooldown: float = 60.0
     max_tries: int = 10  # interfaces one request may try before its refusal goes back to the tool
+    shared_limits: list[SharedLimit] = field(default_factory=list)
     host_backoff: float = 1800.0  # a host that refused every interface tried rests on all of them this long,
     host_backoff_max: float = 86400.0  # doubling each time it happens again, up to this
     default_limits: Limits = field(default_factory=Limits)
@@ -454,6 +465,17 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.host_backoff = duration(out.get("host_backoff", "30m"), "outbound.host_backoff")
     c.host_backoff_max = duration(out.get("host_backoff_max", "1d"), "outbound.host_backoff_max")
     c.default_limits = Limits.parse(out.get("default_limits"))
+    seen: set[str] = set()
+    for name, raw in (out.get("shared_limits") or {}).items():
+        if not raw:  # switched off in the user's file
+            continue
+        hosts = tuple(str(h).lower() for h in raw.get("hosts") or [])
+        if not hosts or seen & set(hosts):
+            raise ConfigError(f"outbound.shared_limits.{name}: list its hosts, each in one group only")
+        seen |= set(hosts)
+        c.shared_limits.append(SharedLimit(
+            str(name), hosts, duration(raw.get("interval", "1s"), f"outbound.shared_limits.{name}.interval"),
+            duration(raw.get("max_wait", "60s"), f"outbound.shared_limits.{name}.max_wait")))
 
     if str(merged.get("passthrough", "reject")) != "reject":
         raise ConfigError("passthrough: no longer available. sourcecache serves sources only and never relays "

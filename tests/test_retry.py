@@ -5,6 +5,8 @@ import time
 
 import pytest
 
+from sourcecache.outbound import UpstreamError
+from sourcecache import config
 from sourcecache import retry
 
 from .test_e2e import FAST, run, running
@@ -404,3 +406,86 @@ def test_a_refusal_without_a_key_still_moves_on(tmp_path, upstream):
             assert r.status_code == 429 and upstream.count("q=open") == 3
 
     run(t())
+
+
+def _shared_cfg(upstream, whois, **limit):
+    """crt.sh and dns.google stand for two hosts of one registrar, whois.test for its WHOIS server."""
+    cfg = _backoff_cfg(upstream, shared_limits={"reg": {
+        "hosts": ["crt.sh", "dns.google", "whois.test"], "interval": "10ms", **limit}})
+    cfg["upstream_override"] |= {"dns.google": f"http://127.0.0.1:{upstream.port}",
+                                 "whois.test": f"127.0.0.1:{whois.server_address[1]}"}
+    return cfg
+
+
+def test_one_refusal_of_a_shared_limit_rests_all_its_hosts(tmp_path, upstream, whois_upstream):
+    """GoDaddy's 10,000 a day count all our addresses, RDAP and WHOIS together. Each refusal was tried again
+    from nine more addresses, and each of its four hosts was asked on its own: up to 40 questions for nothing."""
+    extra = _shared_cfg(upstream, whois_upstream)
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            r = await c.get("https://crt.sh/?q=one&output=json&ratelimit_from=127.0.0.1,127.0.0.2,127.0.0.3")
+            assert r.status_code == 429 and upstream.count("q=one") == 1  # not tried from another address
+            r = await c.get("https://dns.google/resolve?name=other.test&type=A")
+            assert r.status_code == 429 and upstream.count("other.test") == 0  # its other host is not asked
+            with pytest.raises(UpstreamError):
+                await app.whois._fill("whois.test", "a.test", b"a.test\r\n", b"k" * 32)
+            assert whois_upstream.log == []
+            await app.pool.flush_refusals()
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):  # known to the next process
+            assert (await c.get("https://dns.google/resolve?name=other.test&type=A")).status_code == 429
+            assert upstream.count("other.test") == 0
+
+    run(t())
+
+
+def test_a_whois_refusal_rests_the_shared_limit_too(tmp_path, upstream, whois_upstream):
+    extra = _shared_cfg(upstream, whois_upstream)
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            with pytest.raises(Exception):
+                await app.whois._fill("whois.test", "limited", b"limited\r\n", b"k" * 32)
+            assert len(whois_upstream.log) == 1
+            assert (await c.get("https://crt.sh/?q=after&output=json")).status_code == 429
+            assert upstream.count("q=after") == 0
+
+    run(t())
+
+
+def test_a_longer_stated_wait_extends_a_shared_rest(tmp_path, upstream, whois_upstream):
+    async def t():
+        async with running(tmp_path, upstream, extra=_shared_cfg(upstream, whois_upstream)) as (app, *_):
+            i = app.pool.ifaces[0]
+            app.pool.refused("crt.sh", i, 58, kind="http_429", retry_from="Retry-After")
+            app.pool.refused("whois.test", i, 86400, kind="whois", retry_from="body")
+            left = (await app.service.stats())["resting"]
+            assert all(v > 86000 for h in ("crt.sh", "dns.google", "whois.test") for v in left[h].values())
+
+    run(t())
+
+
+def test_a_shared_limit_has_one_pace_and_a_short_queue(tmp_path, upstream, whois_upstream):
+    extra = _shared_cfg(upstream, whois_upstream, interval="300ms", max_wait="700ms")
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            t0 = time.monotonic()
+            rs = await asyncio.gather(*(c.get(f"https://crt.sh/?q=s{n}&output=json") for n in range(3)),
+                                      c.get("https://dns.google/resolve?name=s.test&type=A"),
+                                      c.get("https://crt.sh/?q=s9&output=json"))
+            codes = sorted(r.status_code for r in rs)
+            assert codes == [200, 200, 200, 200, 429]  # one at once, three in line; the queue is answered "ask again later" beyond max_wait
+            assert time.monotonic() - t0 > 0.85
+            assert min(int(r.headers["retry-after"]) for r in rs if r.status_code == 429) >= 1
+
+    run(t())
+
+
+def test_shared_limits_are_checked_and_can_be_switched_off(tmp_path):
+    c = config.parse({}, base_dir=tmp_path)
+    assert [g.name for g in c.shared_limits] == ["godaddy"] and "whois.brandsight.com" in c.shared_limits[0].hosts
+    with pytest.raises(config.ConfigError):
+        config.parse({"outbound": {"shared_limits": {"a": {"hosts": ["x.test"]}, "b": {"hosts": ["x.test"]}}}},
+                     base_dir=tmp_path)
+    assert config.parse({"outbound": {"shared_limits": {"godaddy": None}}}, base_dir=tmp_path).shared_limits == []
