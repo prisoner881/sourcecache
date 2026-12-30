@@ -68,6 +68,8 @@ def test_a_minute_holds_what_changed_and_survives_a_restart(tmp_path, upstream):
             app.admin.dashboard.note()
             rows = [dict(zip(dashboard.FIELDS, r)) for r in app.admin.dashboard.notes]
             assert [(r["requests"], r["hits"], r["upstream"]) for r in rows] == [(1, 0, 1), (1, 1, 0)]
+            assert rows[0]["opened_in"] >= 1 and rows[0]["opened_out"] == 1 and rows[1]["opened_out"] == 0
+            assert rows[0]["open_in"] >= 1 and rows[0]["open_out"] >= 0
             app.admin.dashboard._last["bytes_in"] = 10**15  # an interface that starts again from 0
             app.admin.dashboard.note()
             assert app.admin.dashboard.notes[-1][6] == 0
@@ -76,6 +78,10 @@ def test_a_minute_holds_what_changed_and_survives_a_restart(tmp_path, upstream):
             app.admin.dashboard.notes[0][0] = int(time.time()) - 2 * 86400
         async with running(tmp_path, upstream) as (app, *_):
             assert len(app.admin.dashboard.notes) == 2  # older than a day: left out
+        old = {"fields": dashboard.FIELDS[:10], "notes": [[int(time.time()) - 60, *range(9)]]}  # before 0.27
+        (tmp_path / "cache.sqlite.dashboard.json").write_text(json.dumps(old))
+        async with running(tmp_path, upstream) as (app, *_):
+            assert [r[1:] for r in app.admin.dashboard.notes] == [[*range(9), None, None, None, None]]
         (tmp_path / "cache.sqlite.dashboard.json").write_text('{"fields": ["at"], "notes": 5}')
         async with running(tmp_path, upstream) as (app, *_):
             assert not app.admin.dashboard.notes

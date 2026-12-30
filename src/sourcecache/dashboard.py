@@ -34,13 +34,15 @@ log = logging.getLogger(__name__)
 
 STEP = 60.0           # seconds between two notes
 MINUTES = 24 * 60     # notes kept
+LOOKS = 12            # looks at the open connections per note
 SAVE_EVERY = 5        # notes between two writes of the file
 STORED_FOR = 60.0     # seconds the count of stored answers is good for
 SHARE_FOR = 1.0       # seconds one result serves everybody who asks
 PANEL_BYTES = 256 * 1024
 DETAIL_BYTES = 1024 * 1024
 DETAIL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")  # becomes a file name: no way out of the folder
-FIELDS = ("at", "requests", "hits", "upstream", "refused", "failed", "bytes_in", "bytes_out", "cpu", "memory")
+FIELDS = ("at", "requests", "hits", "upstream", "refused", "failed", "bytes_in", "bytes_out", "cpu", "memory",
+          "opened_in", "opened_out", "open_in", "open_out")  # new ones go to the end: the file of an older version is kept
 NET = Path("/sys/class/net")
 
 
@@ -90,6 +92,7 @@ class Dashboard:
         self._cpu_now = 0.0
         self._stored: tuple[float, dict] = (float("-inf"), {})
         self._shared: tuple[float, bytes] = (float("-inf"), b"")
+        self._looks: list[tuple[int, int]] = []   # open connections (in, out) since the last note
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
 
@@ -109,8 +112,10 @@ class Dashboard:
     async def _run(self) -> None:
         n = 0
         while True:
-            await asyncio.sleep(STEP)
             try:
+                for _ in range(LOOKS):
+                    await asyncio.sleep(STEP / LOOKS)
+                    self._looks.append(self.service.pool.connections.open_now())
                 self.note()
                 n += 1
                 if n % SAVE_EVERY == 0:
@@ -126,7 +131,9 @@ class Dashboard:
         return {"requests": sum(x.requests for x in m), "hits": sum(x.hits for x in m),
                 "upstream": sum(x.upstream for x in m), "refused": sum(i.rate_limited for i in ifaces),
                 "failed": sum(i.errors for i in ifaces),
-                "bytes_in": sum(x or 0 for x in rx), "bytes_out": sum(x or 0 for x in tx)}
+                "bytes_in": sum(x or 0 for x in rx), "bytes_out": sum(x or 0 for x in tx),
+                "opened_in": self.service.pool.connections.opened_in,
+                "opened_out": self.service.pool.connections.opened_out}
 
     def note(self) -> None:
         now, last = self._totals(), self._last or {}
@@ -138,17 +145,23 @@ class Dashboard:
         self._cpu_note = c
         # an interface that was taken down and up again counts from 0: no negative minute
         row = [max(0, now[k] - last.get(k, now[k])) for k in FIELDS[1:8]]
+        looks, self._looks = self._looks or [self.service.pool.connections.open_now()], []
         self.notes.append([int(time.time()), *row, round(busy, 1),
-                           round(100 * (1 - mem["available"] / mem["total"]), 1) if mem else 0.0])
+                           round(100 * (1 - mem["available"] / mem["total"]), 1) if mem else 0.0,
+                           *(max(0, now[k] - last.get(k, now[k])) for k in ("opened_in", "opened_out")),
+                           *(round(sum(x[i] for x in looks) / len(looks), 1) for i in (0, 1))])
 
     def _load(self) -> None:
         try:
             d = json.loads(self.file.read_text())
-            if d.get("fields") != list(FIELDS):
+            had = d.get("fields") or []
+            if len(had) < 10 or had != list(FIELDS[:len(had)]):
                 return
+            more = [None] * (len(FIELDS) - len(had))   # not counted then
             old = time.time() - MINUTES * STEP
-            self.notes.extend(r for r in d["notes"]
-                              if len(r) == len(FIELDS) and all(isinstance(x, (int, float)) for x in r)
+            self.notes.extend([*r, *more] for r in d["notes"]
+                              if len(r) == len(had) and isinstance(r[0], (int, float))
+                              and all(x is None or isinstance(x, (int, float)) for x in r)
                               and old < r[0] <= time.time())
         except FileNotFoundError:
             pass
@@ -204,7 +217,7 @@ class Dashboard:
                 resting.append({"host": h, "addresses": len(pool.ifaces), "seconds": round(until - now)})
         return {
             "version": __version__, "at": time.time(), "uptime": int(time.time() - svc._started),
-            "in_flight": len(svc._inflight),
+            "in_flight": len(svc._inflight), "connections": pool.connections.open_now(),
             "listen": {k: f"{v[0]}:{v[1]}" for k, v in
                        (("proxy", listen.proxy_listen), ("web pages", listen.web_listen),
                         *(("dns", d) for d in listen.dns_listeners[:1])) if v},

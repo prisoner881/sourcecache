@@ -60,19 +60,20 @@ class ProxyServer:
         self._refused_hosts: set[str] = set()
 
     async def start(self) -> None:
+        seen = self.service.pool.connections.counted
         if self.config.proxy_listen:
             host, port = self.config.proxy_listen
-            self.servers.append(await asyncio.start_server(self._proxy_client, host, port, limit=httpio.MAX_HEAD))
+            self.servers.append(await asyncio.start_server(seen(self._proxy_client), host, port, limit=httpio.MAX_HEAD))
             log.info("proxy listening on %s:%d", host, port)
         if self.config.web_listen:
             host, port = self.config.web_listen
-            self.servers.append(await asyncio.start_server(functools.partial(self._proxy_client, lane=WEB_LANE),
+            self.servers.append(await asyncio.start_server(seen(functools.partial(self._proxy_client, lane=WEB_LANE)),
                                                            host, port, limit=httpio.MAX_HEAD))
             log.info("web port listening on %s:%d (any site's pages)", host, port)
         if self.config.tls_listen:
             host, port = self.config.tls_listen
             ctx = self.ca.sni_context()
-            self.servers.append(await asyncio.start_server(self._tls_client, host, port, ssl=ctx,
+            self.servers.append(await asyncio.start_server(seen(self._tls_client), host, port, ssl=ctx,
                                                            limit=httpio.MAX_HEAD, ssl_handshake_timeout=30))
             log.info("TLS listener on %s:%d (host from SNI / Host header)", host, port)
 

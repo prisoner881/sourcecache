@@ -88,7 +88,8 @@ class WhoisServer:
     async def start(self) -> None:
         for li in self.config.whois_listeners:
             host, port = li.listen
-            srv = await asyncio.start_server(lambda r, w, li=li: self._client(li, r, w), host, port)
+            srv = await asyncio.start_server(
+                self.pool.connections.counted(lambda r, w, li=li: self._client(li, r, w)), host, port)
             self.servers.append(srv)
             log.info("WHOIS listener %s:%d -> %s", host, port, li.server)
 

@@ -38,6 +38,7 @@ import httpx
 
 from . import learn, retry as retry_time
 from .config import WEB as WEB_SOURCE, Config, Interface, Limits
+from .connections import Connections
 
 log = logging.getLogger(__name__)
 
@@ -226,6 +227,7 @@ class OutboundPool:
         self._host_last: dict[str, float] = {}  # monotonic: when each host was last asked, from any interface
         self._used: dict[tuple[str, str], float] = {}  # (host, ip) -> last used, not yet in the database
         self._outcomes: Counter = Counter()  # (host, ip, slot, what) -> n, not yet in the database
+        self.connections = Connections()
         self.web_hosts: set[str] = set()  # sites asked on the web port: not learned about (note)
         self._retired: list[tuple[httpx.AsyncClient, float]] = []  # clients bound to addresses since changed
         self.check_ips = False  # set by start(): ask an echo service for each interface's public address
@@ -277,6 +279,7 @@ class OutboundPool:
             socket_options=iface.socket_options() or None, retries=0,
             limits=httpx.Limits(max_connections=200, max_keepalive_connections=50, keepalive_expiry=30),
         )
+        self.connections.watch(transport)
         return httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
                                  timeout=httpx.Timeout(c.read_timeout, connect=c.connect_timeout))
 
@@ -728,6 +731,7 @@ class OutboundPool:
                 if iface.address:
                     sock.bind((iface.address, 0))
                 await asyncio.wait_for(loop.sock_connect(sock, addr), timeout)
+                self.connections.opened_out += 1
                 return await asyncio.open_connection(sock=sock)
             except (OSError, TimeoutError) as e:
                 sock.close()

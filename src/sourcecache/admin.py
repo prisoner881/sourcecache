@@ -58,7 +58,7 @@ class AdminServer:
             return
         await self.dashboard.start()
         host, port = self.config.admin_listen
-        self.server = await asyncio.start_server(self._client, host, port)
+        self.server = await asyncio.start_server(self.service.pool.connections.counted(self._client), host, port)
         log.info("admin endpoint on http://%s:%d/", host, port)
 
     async def close(self) -> None:

@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.27.0 — 2026-12-30
+
+- **The dashboard shows the connections, beside Network.** In (from the tools to sourcecache's ports) and out (to sources, sites and WHOIS servers): opened per minute, open now, and since the start; a button switches the graph to how many are open at once. TCP only; DNS questions over UDP have no connection. The graphs' minutes from before the update are kept.
+
 ## 0.26.0 — 2026-12-30
 
 - **Logs: a page of its own with everything that happened (`/logs`).** sourcecache notes its starts, stops, warnings and errors beside the database; `admin.events` adds the event files of other programs, such as the starts and finishes of the tools' runs. Filters for the kind, the program and the time, a search, and 50, 100, 250, 500 or 1,000 entries per page. Warnings are yellow, errors red. Page 1 renews itself; later pages stand still. Events are kept in UTC and shown in the time zone of the browser.

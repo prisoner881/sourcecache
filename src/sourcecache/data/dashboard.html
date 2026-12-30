@@ -30,10 +30,11 @@
   <section class="card"><header><h2>CPU</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-cpu" role="img"></svg><dl id="d-cpu"></dl></div></section>
   <section class="card"><header><h2>Memory</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-mem" role="img"></svg><dl id="d-mem"></dl></div></section>
   <section class="card w2"><header><h2>Requests</h2><small>per minute</small></header><div class="now" id="n-req"></div><div class="plot" id="p-req"></div></section>
-  <section class="card w2" id="network"><header><h2>Network</h2><small>all outbound interfaces together</small></header><div class="now" id="n-net"></div><div class="plot" id="p-net"></div></section>
   <section class="card w2"><header><h2>Refused and failed</h2><small>outbound requests per minute</small></header><div class="now" id="n-bad"></div><div class="plot" id="p-bad"></div></section>
-  <section class="card"><header><h2>CPU and memory</h2><small>% in use</small></header><div class="now" id="n-use"></div><div class="plot" id="p-use"></div></section>
-  <section class="card"><header><h2>Database</h2></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-disk" role="img"></svg><dl id="d-disk"></dl></div></section>
+  <section class="card w2" id="network"><header><h2>Network</h2><small>all outbound interfaces together</small></header><div class="now" id="n-net"></div><div class="plot" id="p-net"></div></section>
+  <section class="card w2" id="connections"><header><h2>Connections</h2><small id="connote"></small><button class="btn" id="conview"></button></header><div class="now" id="n-con"></div><div class="plot" id="p-con"></div></section>
+  <section class="card w2"><header><h2>CPU and memory</h2><small>% in use</small></header><div class="now" id="n-use"></div><div class="plot" id="p-use"></div></section>
+  <section class="card w2"><header><h2>Database</h2></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-disk" role="img"></svg><dl id="d-disk"></dl></div></section>
   <section class="card w2" id="busy"><header><h2>Busiest sources</h2><small>requests since the start</small></header><div class="now" id="n-busy"></div><div class="bars" id="b-busy"></div></section>
   <section class="card w2"><header><h2>What fills the database</h2><small>compressed size of the stored answers</small></header><div class="now" id="n-fill"></div><div class="bars" id="b-fill"></div></section>
   <section class="card w4" id="sources"><header><h2>Sources</h2><small>since the start</small><button class="btn" id="more"></button></header><div class="scroll"><table id="t-src"></table></div></section>
@@ -50,7 +51,7 @@
 "use strict";
 const $=id=>document.getElementById(id), S="http://www.w3.org/2000/svg", mem=k=>{try{return localStorage.getItem(k)}catch{return null}}, keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
 const pass={get(){try{return sessionStorage.getItem("sc-token")||""}catch{return ""}},set(t){try{t?sessionStorage.setItem("sc-token",t):sessionStorage.removeItem("sc-token")}catch{}}}; // for this tab only: the pages share it
-let D=null, hours=+(mem("sc-hours")||1), all=false, table=false, token=pass.get(), bad=0;
+let D=null, hours=+(mem("sc-hours")||1), all=false, table=false, atOnce=mem("sc-connections")=="open", token=pass.get(), bad=0;
 const sorts={"t-src":[1,-1],"t-ip":[0,1]};
 const nf=new Intl.NumberFormat("en-US"), n=x=>nf.format(Math.round(x));
 const short=x=>x>=1e10?n(x/1e9)+"B":x>=1e6?(x/1e6).toFixed(1)+"M":x>=1e5?n(x/1e3)+"K":n(x);
@@ -137,7 +138,7 @@ function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=
   if(p.list){const x=el("div","tags");x.tabIndex=0;x.append(...p.list.map(v=>el("span","",v)));c.append(p.list.length?x:el("p","none",p.none||"Nothing to show"))}
   box.append(c)}
  $("dw").replaceChildren(box);later.forEach(f=>f());document.querySelectorAll("#dw .scroll,#dw .tags").forEach((e,i)=>e.scrollTop=scrolls[i]||0);$("dw").scrollTop=top}
-function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||[0,0,0,0,0,0,0,0,0,0],st=D.history.step;
+function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||Array(14).fill(0),st=D.history.step;
  const fresh=D.history.notes.length>0;
  dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1),v]),["Being fetched now",n(D.in_flight)]]);
  gauge("g-hit",t.requests?100*t.hits/t.requests:null,"Answered from cache");
@@ -150,6 +151,9 @@ function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.h
  const f=(i,k=1)=>r=>r[i]*k,sec=1/st,B="var(--blue)",O="var(--orange)",v=x=>fresh?x:"–";
  now("n-req",[[v(n(last[2])),"From cache",B],[v(n(last[3])),"Sent out",O]]);plot("p-req",[["from cache",B,f(2)],["sent out",O,f(3)]],short);
  now("n-net",[[v(rate(last[6]*sec)),"In",B],[v(rate(last[7]*sec)),"Out",O]]);plot("p-net",[["in",B,f(6,sec)],["out",O,f(7,sec)]],rate);
+ const cn=x=>x==null?"–":n(x),ci=atOnce?12:10;$("connote").textContent=atOnce?"open at once, average of each minute":"opened per minute";$("conview").textContent=atOnce?"Show opened":"Show open at once";
+ now("n-con",[[v(cn(last[10])),"In, per minute",atOnce?0:B],[v(cn(last[11])),"Out, per minute",atOnce?0:O],[n(D.connections[0]),"In, open now",atOnce?B:0],[n(D.connections[1]),"Out, open now",atOnce?O:0],[short(t.opened_in)+" / "+short(t.opened_out),"In / out since the start"]]);
+ plot("p-con",[["in (from the tools)",B,r=>r[ci]],["out (to sources and sites)",O,r=>r[ci+1]]],short);
  now("n-bad",[[v(n(last[5])),"Failed (no connection or answer)",B],[v(n(last[4])),"Refused (limit reached)",O]]);plot("p-bad",[["failed",B,f(5)],["refused",O,f(4)]],short);
  now("n-use",[[pct(m.cpu),"CPU",B],[M?pct(100*(1-M.available/M.total)):"–","Memory",O]]);plot("p-use",[["CPU",B,f(8)],["memory",O,f(9)]],pct,100);
  const big=(k,m)=>[...D.sources].sort((a,b)=>b[k]-a[k]).slice(0,m).filter(x=>x[k]>0);
@@ -182,7 +186,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)loop()});
 $("ask").onsubmit=e=>{e.preventDefault();token=$("token").value;pass.set(token);$("token").value="";loop()};
 $("range").onclick=e=>{const h=e.target.dataset.h;if(h){hours=+h;keep("sc-hours",h);draw()}};
 $("dw-close").onclick=hide;addEventListener("keydown",e=>{if(e.key=="Escape")hide()});
-$("more").onclick=()=>{all=!all;draw()};$("iptab").onclick=()=>{table=!table;draw()};
+$("more").onclick=()=>{all=!all;draw()};$("iptab").onclick=()=>{table=!table;draw()};$("conview").onclick=()=>{atOnce=!atOnce;keep("sc-connections",atOnce?"open":"opened");draw()};
 function theme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t=="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to the "+(t=="dark"?"light":"dark")+" theme");keep("sc-theme",t)}
 theme(mem("sc-theme")=="light"?"light":"dark");$("theme").onclick=()=>theme(document.documentElement.dataset.theme=="dark"?"light":"dark");
 const links=[...document.querySelectorAll(".side a")];links.forEach(a=>a.onclick=()=>links.forEach(b=>b.classList.toggle("on",b==a)));

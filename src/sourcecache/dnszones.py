@@ -461,7 +461,7 @@ class DnsServer:
             loop = asyncio.get_running_loop()
             transport, _ = await loop.create_datagram_endpoint(lambda: _Udp(self), local_addr=(host, port))
             self._udp.append(transport)
-            self._tcp.append(await asyncio.start_server(self._client, host, port))
+            self._tcp.append(await asyncio.start_server(self.zones.pool.connections.counted(self._client), host, port))
             log.info("DNS listener %s:%d; other names go to %s:%d", host, port, *self.forward)
 
     async def close(self) -> None:
@@ -538,6 +538,7 @@ class DnsServer:
         host, port = self.forward
         if tcp:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), FORWARD_TIMEOUT)
+            self.zones.pool.connections.opened_out += 1
             try:
                 return await _tcp_exchange(reader, writer, wire, FORWARD_TIMEOUT)
             finally:
