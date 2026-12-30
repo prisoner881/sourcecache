@@ -133,8 +133,10 @@ def test_lifetimes_respect_the_floor_and_the_source_ttl(live):
         get(live, url)
     for url, source, status in CACHED:
         get(live, url)
-    rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry WHERE fetched_at >= ?",
-                    live.started - 1)  # this run's answers (the cache also holds older runs' and imports)
+    # this run's answers are among the newest rows (the cache also holds older runs' and imports): there is no index on
+    # fetched_at, and reading a table of gigabytes for it takes minutes on a busy disk
+    rows = live.sql("SELECT source, request, expires_at - fetched_at FROM cache_entry"
+                    " WHERE rowid > (SELECT MAX(rowid) FROM cache_entry) - 50000 AND fetched_at >= ?", live.started - 1)
     # the database is shared with the running service (other settings, e.g. DoH without the floor):
     # judge only the HTTP answers this test asked for
     asked = [u.split("://", 1)[1] for u in fresh + [c[0] for c in CACHED]]
