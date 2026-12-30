@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS availability (
     updated_at   REAL NOT NULL,
     PRIMARY KEY (host, ip_key)
 );
+-- these tables hold several rows per host ever asked: start-up and every clean-up look for a few of them by time.
+-- Reading them whole took minutes when the machine had just started and nothing was in memory.
+CREATE INDEX IF NOT EXISTS availability_at ON availability (available_at);
 
 -- how many requests ended how, per host, public IP and 10-minute slot (see learn.py)
 CREATE TABLE IF NOT EXISTS outcome (
@@ -88,6 +91,7 @@ CREATE TABLE IF NOT EXISTS outcome (
     n       INTEGER NOT NULL,
     PRIMARY KEY (host, ip_key, slot, what)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS outcome_slot ON outcome (slot);
 
 -- when each host was last asked from each public IP: the rotation goes on from here after a restart
 CREATE TABLE IF NOT EXISTS last_use (
@@ -96,6 +100,7 @@ CREATE TABLE IF NOT EXISTS last_use (
     at      REAL NOT NULL,         -- unix time
     PRIMARY KEY (host, ip_key)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS last_use_at ON last_use (at);
 """
 
 COMPRESS_MIN = 1024
@@ -369,9 +374,9 @@ class SQLiteStore:
         def q() -> list[dict]:
             rows = self._conn().execute(
                 "SELECT host, ip_key, interface, source, available_at, reason, updated_at FROM availability"
-                " WHERE available_at > ? ORDER BY host, ip_key", (now,)).fetchall()
+                " WHERE available_at > ?", (now,)).fetchall()  # sorted here: ORDER BY makes SQLite read the whole table
             return [dict(zip(("host", "ip_key", "interface", "source", "available_at", "reason", "updated_at"), r))
-                    for r in rows]
+                    for r in sorted(rows, key=lambda r: r[:2])]
         return await self._run(q)
 
     async def host_streaks(self, since: float) -> dict[str, int]:
@@ -442,7 +447,8 @@ class SQLiteStore:
             await self._run(w)
 
     async def last_use(self) -> list[tuple[str, str, float]]:
-        return await self._run(lambda: self._conn().execute("SELECT host, ip_key, at FROM last_use").fetchall())
+        """Every row, oldest first: from the index alone, and off the thread that looks answers up."""
+        return await self._report("SELECT host, ip_key, at FROM last_use ORDER BY at")
 
     async def outcomes(self, since: float) -> tuple[list[tuple], float]:
         """(rows (host, ip, slot, what, n), when counting began)."""
@@ -460,6 +466,8 @@ class SQLiteStore:
         return [dict(zip(cols, r)) for r in rows]
 
     async def close(self) -> None:
+        if self._report_db is not None:
+            self._report_db.interrupt()  # a report under way must not hold up the stop
         try:
             await self.flush_hits()
         finally:

@@ -857,3 +857,84 @@ def test_counting_the_stored_answers_does_not_hold_up_lookups(tmp_path):
         assert await report == {} and await refused == []
         await store.close()
     asyncio.run(go_())
+
+
+def test_start_up_and_clean_up_do_not_read_whole_tables(tmp_path):
+    """With a cold disk cache, reading every row of these tables took minutes (hundreds of thousands of rows)."""
+    import sqlite3
+
+    from sourcecache.store import SQLiteStore
+
+    async def create():
+        await (await SQLiteStore(str(tmp_path / "s.sqlite")).open()).close()
+    asyncio.run(create())
+    db = sqlite3.connect(tmp_path / "s.sqlite")
+
+    def plan(sql):
+        return " ".join(r[3] for r in db.execute("EXPLAIN QUERY PLAN " + sql, (1.0,)))
+    for table, column in (("availability", "available_at"), ("outcome", "slot"), ("last_use", "at")):
+        assert plan(f"DELETE FROM {table} WHERE {column} < ?").startswith("SEARCH")
+    assert "SEARCH" in plan("SELECT host, ip_key, interface, source, available_at, reason, updated_at"
+                            " FROM availability WHERE available_at > ?")
+
+
+def test_the_rotation_history_does_not_delay_the_start(tmp_path, monkeypatch):
+    """Slow to read when the machine has just started: sourcecache must answer meanwhile, and use it once read."""
+    from sourcecache import app as app_module, certs
+    from sourcecache.store import SQLiteStore
+
+    async def go():
+        read = asyncio.Event()
+
+        async def slow(self):
+            await read.wait()
+            return [("h.example", "interface:default", 1.0)]
+        monkeypatch.setattr(SQLiteStore, "last_use", slow)
+        monkeypatch.setattr(app_module, "ROTATION_WAIT", 0.05, raising=False)
+        c = config.load(None)
+        c.database, c.ca_cert, c.ca_key = str(tmp_path / "s.sqlite"), tmp_path / "ca.pem", tmp_path / "ca.key"
+        c.proxy_listen = c.tls_listen = c.web_listen = None
+        c.admin_listen, c.dns_listeners, c.whois_listeners = ("127.0.0.1", 0), [], []
+        certs.create_ca(c.ca_cert, c.ca_key)
+        a = app_module.App(c, check_public_ips=False)
+        try:
+            await asyncio.wait_for(a.start(), 5)
+            assert ("h.example", "default") not in a.pool._state
+            read.set()
+            await asyncio.sleep(0.05)
+            assert ("h.example", "default") in a.pool._state
+        finally:
+            await a.stop()
+    asyncio.run(go())
+
+
+def test_stats_asked_again_meanwhile_is_counted_once(tmp_path):
+    """A caller that gives up and asks again must not start another count: they piled up for minutes."""
+    from sourcecache.outbound import OutboundPool
+    from sourcecache.service import CacheService
+    from sourcecache.store import SQLiteStore
+
+    async def go():
+        c = config.load(None)
+        st = await SQLiteStore(str(tmp_path / "s.sqlite")).open()
+        svc = CacheService(c, st, OutboundPool(c))
+        counts, finish = [], asyncio.Event()
+
+        async def count():
+            counts.append(1)
+            await finish.wait()
+            return {}
+        st.stats = count
+        try:
+            for _ in range(5):
+                with pytest.raises(asyncio.TimeoutError):
+                    await asyncio.wait_for(svc.stats(), 0.02)
+            last = asyncio.create_task(svc.stats())
+            await asyncio.sleep(0)
+            finish.set()
+            assert "sources" in await last and len(counts) == 1
+            await svc.stats()
+            assert len(counts) == 2  # a later question is counted afresh
+        finally:
+            await st.close()
+    asyncio.run(go())

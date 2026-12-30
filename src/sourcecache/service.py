@@ -202,6 +202,7 @@ class CacheService:
         self._tasks: set[asyncio.Task] = set()
         self._started = time.time()
         self.last_prune: dict | None = None
+        self._stats: asyncio.Task | None = None
 
     def m(self, name: str) -> SourceMetrics:
         mm = self.metrics.get(name)
@@ -258,6 +259,18 @@ class CacheService:
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
         return t
+
+    def restore_rotation(self) -> asyncio.Task:
+        """Carry on each host's rotation where the last process left it, in the background."""
+        async def go() -> None:
+            try:
+                rows = await self.store.last_use()
+                for i in range(0, len(rows), 5000):  # hundreds of thousands: requests get their turn in between
+                    self.pool.restore_use(rows[i:i + 5000])
+                    await asyncio.sleep(0)
+            except Exception:
+                log.exception("the rotation's history could not be read; starting afresh")
+        return self._spawn(go())
 
     async def _maintenance(self) -> None:
         next_prune = 0.0
@@ -699,6 +712,13 @@ class CacheService:
 
     # -- reporting ---------------------------------------------------------------------
     async def stats(self) -> dict:
+        """The figures for /stats. They take seconds on a large database, so callers who ask while they are being
+        worked out share the result: one who gives up and asks again must not start another count each time."""
+        if self._stats is None or self._stats.done():
+            self._stats = self._spawn(self._collect_stats())
+        return await asyncio.shield(self._stats)
+
+    async def _collect_stats(self) -> dict:
         stored = await self.store.stats()
         names = sorted(set(self.metrics) | set(stored))
         return {

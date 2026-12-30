@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.23.3 — 2026-12-29
+
+- **Starts promptly after the machine was restarted.** With nothing in memory yet, sourcecache read two tables of several hundred thousand rows from disk before it opened its ports, and the first clean-up read them again on the thread that looks answers up: a minute and a half until it listened, and as long again until it answered. Start-up and clean-up now find their few rows through indexes, and the rotation's history is read in the background.
+- **Repeated `/stats` requests share one count.** A caller that gave up after two seconds and asked again started another count every time; they queued up and slowed every other answer for minutes.
+
 ## 0.23.2 — 2026-12-29
 
 - **`/stats` no longer holds up other answers.** Counting the stored answers takes about nine seconds on a database of 960,000, and it ran on the one thread that also looks answers up: DNS and page requests waited up to five seconds, long enough for a tool to conclude that the cache was down. Reports now have their own thread and read-only connection.

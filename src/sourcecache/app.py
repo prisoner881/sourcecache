@@ -19,6 +19,8 @@ from .dnszones import DnsServer
 
 log = logging.getLogger(__name__)
 
+ROTATION_WAIT = 2.0  # start-up waits this long for the history of the rotation, then goes on without it
+
 
 class App:
     def __init__(self, config: Config, check_public_ips: bool = True):
@@ -47,12 +49,14 @@ class App:
         lookback = 2 * max(c.host_backoff_max, 86400.0)
         self.pool.host_streak.update(await self.store.host_streaks(time.time() - lookback))
         self.pool.answered_sink = self.store.host_answered
-        self.pool.restore_use(await self.store.last_use())
         n = self.pool.restore_availability(await self.store.availability())
         if n:
             log.info("%d host/interface pair(s) still unavailable from earlier refusals; resting them", n)
         self.service = CacheService(c, self.store, self.pool)
         self.service.start()
+        # the rotation's history is not needed to answer: on a large database that was not in memory (the machine
+        # has just started) reading it takes longer than the tools wait for the cache
+        await asyncio.wait({self.service.restore_rotation()}, timeout=ROTATION_WAIT)
         self.whois = WhoisServer(c, self.service, self.pool)
         self.proxy = ProxyServer(c, self.service, self.ca, self.whois)
         self.dns = DnsServer(c, self.service.zones)
