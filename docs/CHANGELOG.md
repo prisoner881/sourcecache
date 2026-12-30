@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.23.4 — 2026-12-30
+
+- **Many requests waiting for one slow source no longer hold up everything else.** Each time the source could be asked again, all of them woke up, each compared every interface, and one was sent. With some thousands waiting that took a whole processor core; other lookups timed out, their callers asked again, and the pile grew. Requests for a host now wait in line, first come, first served, and only the first one looks for a free slot. One that has already tried some interfaces waits beside the line, so it cannot hold up those behind it.
+- **The database's journal is cut back to 8 MB after it grew.** Writing over old parts of a large journal that were no longer in memory made the system read them from disk first, and on a slow disk every lookup waited for that. The database also keeps 256 MB of its pages in memory instead of 2 MB.
+
 ## 0.23.3 — 2026-12-29
 
 - **Starts promptly after the machine was restarted.** With nothing in memory yet, sourcecache read two tables of several hundred thousand rows from disk before it opened its ports, and the first clean-up read them again on the thread that looks answers up: a minute and a half until it listened, and as long again until it answered. Start-up and clean-up now find their few rows through indexes, and the rotation's history is read in the background.

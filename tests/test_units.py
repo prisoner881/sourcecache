@@ -417,6 +417,89 @@ def test_concurrency_limit_is_per_interface():
     asyncio.run(run())
 
 
+def test_waiting_requests_stand_in_line():
+    """Many requests waiting for one slow source: only the first looks for a slot. Each of them comparing all
+    interfaces at every slot took a whole core with a few thousand waiting."""
+    async def run():
+        pool = _pool(20)
+        looks = 0
+        peek = pool._peek
+
+        def counted(host, iface):
+            nonlocal looks
+            looks += 1
+            return peek(host, iface)
+
+        pool._peek = counted
+        order = []
+
+        async def one(n):
+            i = await pool.acquire("slow", Limits(4, 0, total_interval=0.005), set())
+            order.append(n)
+            await pool.release("slow", i)
+
+        await asyncio.gather(*(one(n) for n in range(100)))
+        assert order == list(range(100))  # first come, first served
+        assert looks < 100 * 20 * 3 * 3  # a few looks per request, not one per request and slot
+        # the same while every slot is taken: the others do not wake up when one is released
+        looks, held = 0, [await pool.acquire("full", Limits(1, 0), set()) for _ in range(20)]
+        waiting = [asyncio.create_task(pool.acquire("full", Limits(1, 0), set())) for _ in range(100)]
+        await asyncio.sleep(0.05)
+        looks = 0
+        await pool.release("full", held[0])
+        await asyncio.sleep(0.05)
+        assert sum(t.done() for t in waiting) == 1 and waiting[0].done()
+        assert looks < 20 * 3 * 4
+        for t in waiting:
+            t.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+        await pool.release("full", held[1])  # those who gave up hold nothing up
+        assert (await asyncio.wait_for(pool.acquire("full", Limits(1, 0), set()), 1)).name == held[1].name
+
+    asyncio.run(run())
+
+
+def test_a_repeated_request_does_not_hold_up_the_line():
+    async def run():
+        pool = _pool(2)
+        held = await pool.acquire("h", Limits(1, 0), set())
+        other = next(i for i in pool.ifaces if i is not held)
+        again = asyncio.create_task(pool.acquire("h", Limits(1, 0), {other.name}))  # can only use the held one
+        await asyncio.sleep(0.02)
+        assert (await asyncio.wait_for(pool.acquire("h", Limits(1, 0), set()), 0.5)) is other
+        assert not again.done()
+        await pool.release("h", held)
+        assert (await asyncio.wait_for(again, 2)) is held
+
+    asyncio.run(run())
+
+
+def test_the_journal_is_cut_back(tmp_path):
+    from sourcecache import store as st
+
+    async def run():
+        s = await SQLiteStore(str(tmp_path / "c.sqlite")).open()
+        try:
+            def grow():
+                db = s._conn()
+                db.execute("CREATE TABLE big (b BLOB)")
+                db.execute("BEGIN")
+                for _ in range(24):
+                    db.execute("INSERT INTO big VALUES (randomblob(1048576))")
+                db.execute("COMMIT")
+                size = wal.stat().st_size
+                db.execute("PRAGMA wal_checkpoint(RESTART)")
+                db.execute("INSERT INTO big VALUES (x'00')")
+                return size, wal.stat().st_size
+            wal = tmp_path / "c.sqlite-wal"
+            grown, after = await s._run(grow)
+            assert grown > 2 * st.JOURNAL_KEEP and after <= st.JOURNAL_KEEP
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
 def test_interval_spreads_load_instead_of_waiting():
     async def run():
         pool = _pool(3)

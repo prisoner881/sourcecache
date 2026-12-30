@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 SCHEMA_VERSION = 1
+JOURNAL_KEEP = 8 * 1024 * 1024  # bytes of the write-ahead journal kept between uses
+PAGE_CACHE_KB = 256 * 1024  # the database pages kept in memory (SQLite's own default is 2 MB)
 EVENT_DAYS = 30  # refusal events (and old availability rows) are kept this long
 
 SCHEMA = """
@@ -207,6 +209,10 @@ class SQLiteStore:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("PRAGMA busy_timeout=30000")
+            # a journal that once grew is cut back: writing over old parts that are no longer in memory makes
+            # the system read them from disk first, one at a time, and every lookup waits
+            db.execute(f"PRAGMA journal_size_limit={JOURNAL_KEEP}")
+            db.execute(f"PRAGMA cache_size=-{PAGE_CACHE_KB}")
             db.executescript(SCHEMA)
             row = db.execute("SELECT value FROM meta WHERE name='schema_version'").fetchone()
             if row is None:

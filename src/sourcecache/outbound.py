@@ -205,6 +205,7 @@ class OutboundPool:
         self._state: dict[tuple[str, str], _HostIfaceState] = {}
         self._by_host: dict[str, list[_HostIfaceState]] = {}  # the same states, per host (no scan of all)
         self._cond: dict[str, asyncio.Condition] = {}
+        self._line: dict[str, asyncio.Lock] = {}  # per host: the requests waiting for a turn, in order (acquire)
         self._tls = ssl.create_default_context()
         # per upstream host: how often moving to another interface helped
         #   rescued: refused (429, quota, 403, connect failure) on one interface, answered on another
@@ -379,6 +380,10 @@ class OutboundPool:
             cond = self._cond.get(host)
             if cond is not None and getattr(cond, "_waiters", None):
                 continue
+            line = self._line.get(host)
+            if line is not None and line.locked():
+                continue
+            self._line.pop(host, None)
             for iface in self.ifaces:
                 self._state.pop((host, iface.name), None)
             del self._by_host[host]
@@ -418,7 +423,21 @@ class OutboundPool:
 
     async def acquire(self, host: str, limits: Limits, tried: set[str], keyed: bool = False) -> OutIface:
         """Wait for an interface that may send to ``host`` now, and claim a slot on it.
-        ``keyed``: ``host`` is a key's lane (request); its quota is the key's, so it is not spread."""
+        ``keyed``: ``host`` is a key's lane (request); its quota is the key's, so it is not spread.
+
+        Requests for one host wait in line and only the first looks for a slot. When all of them looked, every
+        slot woke them all and each compared all interfaces: with some thousands waiting for a slow source that
+        took a whole processor core, and nothing else was answered. A request that has already tried some
+        interfaces waits outside the line: what it waits for may be free for those behind it."""
+        line = self._line.get(host)
+        if line is None:
+            line = self._line[host] = asyncio.Lock()
+        if tried:
+            return await self._acquire(host, limits, tried, keyed)
+        async with line:
+            return await self._acquire(host, limits, tried, keyed)
+
+    async def _acquire(self, host: str, limits: Limits, tried: set[str], keyed: bool) -> OutIface:
         cond = self._condition(host)
         give_up = time.monotonic() + ADDRESS_WAIT
         while True:
