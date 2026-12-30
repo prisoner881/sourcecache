@@ -41,6 +41,8 @@ from .config import WEB as WEB_SOURCE, Config, Interface, Limits
 
 log = logging.getLogger(__name__)
 
+LONG_REST = 600.0   # a source resting this long on every interface is worth a warning (seconds)
+
 HOP_BY_HOP = frozenset({
     "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "trailers", "transfer-encoding", "upgrade",
@@ -259,7 +261,7 @@ class OutboundPool:
             if i.client is not None:
                 self._retired.append((i.client, time.monotonic()))  # requests under way may still finish
             i.client = self._client(i)
-            log.info("interface %s: address %s -> %s", i.name, old or "none", address)
+            log.info("interface %s: address %s -> %s", i.name, old or "none", address, extra={"event": "address"})
 
     async def _close_retired(self, older_than: float) -> None:
         limit = time.monotonic() - older_than
@@ -825,8 +827,9 @@ class OutboundPool:
         for i in self.ifaces:
             st = self._st(host, i)
             st.rest_until = max(st.rest_until, now_m + wait)
-        log.info("%s: %s; resting it on all %d interfaces for %.0f min (time %d in a row)",
-                 host, why, len(self.ifaces), wait / 60, streak)
+        log.log(logging.WARNING if wait >= LONG_REST and host not in self.web_hosts else logging.INFO,
+                "%s: %s; resting it on all %d interfaces for %.0f min (time %d in a row)",
+                host, why, len(self.ifaces), wait / 60, streak)
         if self.sink is not None:
             now = time.time()
             event = dict(at=now, source=source, host=host, interface="*", public_ip=None, kind="host_backoff",

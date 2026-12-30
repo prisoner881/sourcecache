@@ -214,6 +214,8 @@ crt.sh's web front end often fails valid searches (HTML 404/502 pages, timeouts 
 | `GET /dashboard` | A page with gauges, graphs and tables of all this, for a browser (`/` leads there) |
 | `GET /dashboard.json` | The figures behind it, cheap enough to ask every few seconds |
 | `GET /dashboard/detail.json?card=N&row=NAME` | The details behind one row of a card (see below) |
+| `GET /logs` | A page with the event log: filters, search, 50 to 1,000 entries per page |
+| `GET /logs.json?program=&level=&text=&since=&until=&limit=&offset=` | The events behind it, newest first (`level`: `warning`, `error` or `sessions`; times ISO 8601) |
 | `GET /ca.pem` | The CA certificate |
 | `POST /purge?source=…` / `host=…` / `key=<hex>` / `all=1` | Delete cached answers |
 | `POST /prune` | Delete expired answers now |
@@ -244,6 +246,14 @@ With `admin.token` set, send `Authorization: Bearer <token>`. The dashboard page
 ```
 
 A graph takes one or two columns of `history.rows`, whose first column is the time in seconds (one row a minute; `null` leaves a gap). `unit` is `number`, `bytes`, `bytes/s` or `percent`.
+
+**The event log.** sourcecache notes its starts, stops, warnings and errors in `<database>.events.jsonl` (the same message at most once in 10 minutes). `admin.events` lists files of other programs to show with them. One JSON object per line, times in UTC; the page shows them in the browser's time zone. A program that writes `event` `start` and `finish` gets its sessions under "Starts and finishes".
+
+```json
+{"at": "2026-12-30T20:19:19.123Z", "level": "info", "program": "jobs", "event": "start", "text": "Started the first job"}
+```
+
+`level` is `info`, `warning` or `error`. Each file's last 20,000 events are searchable; sourcecache sets its own file aside as `.1` at 4 MB, and reads such a file along for the others.
 
 Everything on the admin port is meant for this machine. To open the dashboard from others, set a token before you let `listen.admin` listen on more than 127.0.0.1.
 

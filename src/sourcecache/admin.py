@@ -4,6 +4,8 @@
     GET  /dashboard                 a page with graphs of all this, for a browser (/ leads there)
     GET  /dashboard.json            the figures behind it
     GET  /dashboard/detail.json?card=N&row=NAME   what a card's program tells about one of its rows
+    GET  /logs                      a page with the event log (events.py), for a browser
+    GET  /logs.json?program=&level=&text=&since=&until=&limit=&offset=   the events behind it, newest first
     GET  /debug/memory              JSON: table sizes, process size, top allocations (SOURCECACHE_TRACEMALLOC=1)
     GET  /stats                     JSON: per-source hits, misses, upstream requests saved, stored
                                     entries and bytes; per-interface requests, 429s, errors; resting hosts
@@ -29,6 +31,7 @@ from . import httpio
 from .certs import Authority
 from .config import Config
 from .dashboard import Dashboard, page
+from .events import EventLog
 from .service import CacheService
 
 log = logging.getLogger(__name__)
@@ -48,6 +51,7 @@ class AdminServer:
         self.ca = authority
         self.server: asyncio.base_events.Server | None = None
         self.dashboard = Dashboard(config, service)
+        self.events = EventLog([*([config.event_file] if config.event_file else []), *config.admin_events])
 
     async def start(self) -> None:
         if not self.config.admin_listen:
@@ -77,6 +81,8 @@ class AdminServer:
             await self._route(head, writer)
         except httpio.BadRequest as e:
             await httpio.simple(writer, 400, f"{e}\n")
+        except (ConnectionError, TimeoutError):
+            pass  # who asked is gone
         except Exception:
             log.exception("admin request failed")
             try:
@@ -150,9 +156,9 @@ class AdminServer:
             return await httpio.simple(writer, 200, body, ctype="application/json")
         if path == "/" and head.method == "GET":
             return await httpio.simple(writer, 302, "", extra=[("Location", "/dashboard")])
-        if path == "/dashboard" and head.method == "GET":  # holds no figures: it asks for the token itself
+        if path in ("/dashboard", "/logs") and head.method == "GET":  # hold no figures: they ask for the token
             return await httpio.write_response(writer, 200, [("Content-Type", "text/html; charset=utf-8"),
-                                                             *PAGE_HEADERS], page(), keep_alive=False)
+                                                             *PAGE_HEADERS], page(path[1:]), keep_alive=False)
         if not self._authorized(head):
             return await httpio.simple(writer, 401, "token required\n", extra=[("WWW-Authenticate", "Bearer")])
         if path == "/stats" and head.method == "GET":
@@ -167,6 +173,17 @@ class AdminServer:
                 return await httpio.simple(writer, 404, "no details for this row\n")
             return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
                                                body, keep_alive=False)
+        if path == "/logs.json" and head.method == "GET":
+            from . import __version__
+            number = {k: int(q[k]) for k in ("limit", "offset") if q.get(k, "").isdecimal() and len(q[k]) < 10}
+            words = {k: q.get(k, "") for k in ("program", "level", "text", "since", "until")}
+            try:
+                found = await asyncio.to_thread(self.events.query, **words, **number)
+            except ValueError:
+                return await httpio.simple(writer, 400, "since and until must be ISO 8601 times\n")
+            found["version"] = __version__
+            return await httpio.write_response(writer, 200, [("Content-Type", "application/json"), *PAGE_HEADERS],
+                                               json.dumps(found).encode(), keep_alive=False)
         if path == "/debug/memory" and head.method == "GET":
             body = json.dumps(self._memory(), indent=1) + "\n"
             return await httpio.simple(writer, 200, body, ctype="application/json")

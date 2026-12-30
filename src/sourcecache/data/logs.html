@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sourcecache logs</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230095d5'/%3E%3Cpath d='M4 5h8M4 8h8M4 11h5' stroke='%23fff' stroke-width='1.6'/%3E%3C/svg%3E">
+<style>/*style.css*/</style>
+</head>
+<body>
+<nav class="side" aria-label="Sections">
+ <div class="brand"><svg viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="3" fill="#0095d5"/><path d="M4 5h8M4 8h8M4 11h5" stroke="#fff" stroke-width="1.6"/></svg>sourcecache</div>
+ <a href="/dashboard#overview"><svg viewBox="0 0 20 20"><path d="M3 3h6v8H3zM11 3h6v5h-6zM11 10h6v7h-6zM3 13h6v4H3z"/></svg>Dashboard</a>
+ <a href="/dashboard#network"><svg viewBox="0 0 20 20"><path d="M6 16V4M3 7l3-3 3 3M14 4v12M11 13l3 3 3-3"/></svg>Network</a>
+ <a href="/dashboard#sources"><svg viewBox="0 0 20 20"><path d="M3 5c0-3 14-3 14 0v10c0 3-14 3-14 0zM3 5c0 3 14 3 14 0M3 10c0 3 14 3 14 0"/></svg>Sources</a>
+ <a href="/dashboard#addresses"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c-5 5-5 9 0 14M10 3c5 5 5 9 0 14"/></svg>Public IPs</a>
+ <a href="/dashboard#resting"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/></svg>Resting hosts</a>
+ <a href="/logs" class="on" aria-current="page"><svg viewBox="0 0 20 20"><path d="M4 3h12v14H4zM7 7h6M7 10h6M7 13h4"/></svg>Logs</a>
+ <footer id="foot"></footer>
+</nav>
+<main>
+ <div class="top"><h1>Logs</h1>
+  <span class="state" role="status"><span class="dot" id="dot"></span><span id="state">Loading…</span></span>
+  <button class="btn" id="theme">Light</button></div>
+ <form id="ask" class="card" hidden><h2>This sourcecache asks for a token</h2><label>Admin token<input type="password" id="token" autocomplete="off"></label><button class="btn">Open the logs</button></form>
+ <section class="card" id="log" hidden>
+  <div class="picks">
+   <div class="seg" id="level" role="group" aria-label="Kind of event"></div>
+   <label>Program <select id="program"></select></label>
+   <label>Time <select id="period"><option value="">Any time</option><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="own">From … to …</option></select></label>
+   <span id="own" hidden><label>From <input type="datetime-local" id="from"></label> <label>to <input type="datetime-local" id="to"></label></span>
+   <input type="search" id="text" placeholder="Search" aria-label="Search the logs">
+   <button class="btn" id="clear">Clear filters</button></div>
+  <div class="pages"><span id="count" role="status"></span><label>Per page <select id="size"><option>50</option><option>100</option><option>250</option><option>500</option><option>1000</option></select></label><nav id="pager" aria-label="Pages"></nav></div>
+  <div class="scroll"><table id="t-log"><thead><tr><th scope="col" id="h-time">Time</th><th scope="col">Kind</th><th scope="col">Program</th><th scope="col">Event</th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="pages end"><nav id="pager2" aria-label="Pages, below the list"></nav></div>
+ </section>
+</main>
+<script>
+"use strict";
+// Events are kept in UTC. Every time here is shown, and every time typed here is read, in the time zone of the browser.
+const $=id=>document.getElementById(id), mem=k=>{try{return localStorage.getItem(k)}catch{return null}}, keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+const pass={get(){try{return sessionStorage.getItem("sc-token")||""}catch{return ""}},set(t){try{t?sessionStorage.setItem("sc-token",t):sessionStorage.removeItem("sc-token")}catch{}}};
+const SIZES=[50,100,250,500,1000], n=x=>new Intl.NumberFormat("en-US").format(x), zoneName=Intl.DateTimeFormat().resolvedOptions().timeZone;
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+const F={level:"",program:"",period:"",from:"",to:"",text:"",page:1,size:SIZES.includes(+mem("sc-log-size"))?+mem("sc-log-size"):100};
+let token=pass.get(), asked=0, edge="", timer, bad=0; // edge: on later pages, the moment page 1 was left, so that new events do not move the pages
+{const q=new URLSearchParams(location.search);for(const k in F)if(q.has(k))F[k]=k=="page"||k=="size"?+q.get(k)||F[k]:q.get(k);if(!SIZES.includes(F.size))F.size=100;F.page=Math.max(1,Math.floor(F.page));if(F.page>1)edge=new Date().toISOString()}
+const when=iso=>new Date(iso).toLocaleString("en-US",{year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",timeZoneName:"short"});
+const utc=s=>{const d=new Date(s);return s&&!isNaN(d)?d.toISOString():""}; // "2026-12-30T15:00" is local time here
+function remember(){const q=new URLSearchParams();for(const k in F)if(F[k]&&!(k=="page"&&F.page==1)&&!(k=="size"&&F.size==100))q.set(k,F[k]);history.replaceState(null,"",location.pathname+(q.size?"?"+q:""))}
+function question(){const q={level:F.level,program:F.program,text:F.text,limit:F.size,offset:(F.page-1)*F.size,since:"",until:edge};
+ if(F.period=="own"){q.since=utc(F.from);const t=utc(F.to);if(t&&(!edge||t<edge))q.until=t}else if(F.period)q.since=new Date(Date.now()-F.period*36e5).toISOString();return new URLSearchParams(q)}
+function say(s,c){$("state").textContent=s;$("dot").className="dot "+(c||"")}
+async function load(){const mine=++asked;let L;
+ try{const c=new AbortController(),t=setTimeout(()=>c.abort(),20000),r=await fetch("/logs.json?"+question(),{signal:c.signal,headers:token?{Authorization:"Bearer "+token}:{}});
+  if(r.status==401){clearTimeout(t);token="";pass.set("");$("ask").hidden=false;$("log").hidden=true;say("Token needed","warn");return}
+  if(!r.ok)throw Error(r.status);L=await r.json();clearTimeout(t)}
+ catch{if(mine==asked&&++bad>1)say("No answer from sourcecache","bad");return again()}
+ if(mine!=asked)return; // a newer question is on its way
+ bad=0;const pages=Math.max(1,Math.ceil(L.total/F.size));if(F.page>pages){F.page=pages;if(pages==1)edge="";remember();return load()}
+ $("ask").hidden=true;$("log").hidden=false;$("foot").textContent="Version "+L.version;
+ say(L.problems.length?"Not readable: "+L.problems.join("; "):F.page==1?"Live · updated "+new Date().toLocaleTimeString("en-US"):"Page "+n(F.page)+" · go to page 1 for new events",L.problems.length?"warn":"");
+ draw(L,pages);again()}
+function again(){clearTimeout(timer);timer=setTimeout(()=>document.hidden||F.page>1?again():load(),10000)}
+function draw(L,pages){
+ $("level").replaceChildren(...[["","All"],["sessions","Starts and finishes"],["warning","Warnings and errors"],["error","Errors"]].map(([v,t])=>{const b=el("button","",t+" "+n(L.levels[v]||0));b.dataset.v=v;b.setAttribute("aria-pressed",v==F.level);return b}));
+ const names=Object.keys(L.programs);if(F.program&&!names.includes(F.program))names.push(F.program);names.sort((a,b)=>a.localeCompare(b));
+ if(document.activeElement!=$("program"))$("program").replaceChildren(...[["","All"],...names.map(x=>[x,x+" ("+n(L.programs[x]||0)+")"])].map(([v,t])=>{const o=el("option","",t);o.value=v;o.selected=v==F.program;return o}));
+ $("h-time").textContent="Time ("+zoneName+")";const a=(F.page-1)*F.size;
+ $("count").textContent=L.total?n(a+1)+"–"+n(a+L.events.length)+" of "+n(L.total)+(L.total==1?" event":" events"):"No event matches";
+ $("rows").replaceChildren(...L.events.map(e=>{const tr=el("tr",e.level=="info"?"":e.level),t=el("td"),x=el("time","",when(e.at)),k=el("td"),kind=e.level!="info"?e.level:e.event=="start"||e.event=="finish"?e.event:"info",s=el("span","lv "+kind);
+  x.dateTime=e.at;x.title=e.at.replace("T"," ").replace("Z"," UTC");t.append(x);s.append(el("i"),{start:"Start",finish:"Finish",warning:"Warning",error:"Error",info:"Info"}[kind]);k.append(s);tr.append(t,k,el("td","",e.program),el("td","",e.text));return tr}));
+ for(const id of["pager","pager2"]){const p=F.page,near=[...new Set([1,p-2,p-1,p,p+1,p+2,pages])].filter(x=>x>=1&&x<=pages),out=[],b=(t,to,label,off)=>{const x=el("button","btn",t);x.dataset.page=to;x.disabled=off;x.setAttribute("aria-label",label);if(to==p&&t==n(p)){x.setAttribute("aria-current","page")}return x};
+  out.push(b("‹",p-1,"Previous page",p==1));near.forEach((x,i)=>{if(i&&x-near[i-1]>1)out.push(el("span","","…"));out.push(b(n(x),x,"Page "+x,false))});out.push(b("›",p+1,"Next page",p==pages));
+  const had=document.activeElement&&$(id).contains(document.activeElement)?document.activeElement.getAttribute("aria-label"):null;$(id).replaceChildren(...out);if(had)([...$(id).children].find(x=>x.getAttribute("aria-label")==had&&!x.disabled)||$(id).querySelector("[aria-current]")).focus({preventScroll:true})}
+ $("pager2").parentElement.hidden=L.events.length<25}
+function set(change){Object.assign(F,{page:1},change);if(F.page==1)edge="";else if(!edge)edge=new Date().toISOString();remember();load()}
+$("level").onclick=e=>{if(e.target.dataset.v!=null)set({level:e.target.dataset.v})};
+$("program").onchange=e=>{const v=e.target.value;e.target.blur();set({program:v})};
+$("period").onchange=e=>{$("own").hidden=e.target.value!="own";set({period:e.target.value})};
+$("from").onchange=e=>set({from:e.target.value});$("to").onchange=e=>set({to:e.target.value});
+let typing;$("text").oninput=e=>{clearTimeout(typing);typing=setTimeout(()=>set({text:e.target.value.trim()}),250)};
+$("size").onchange=e=>{keep("sc-log-size",e.target.value);set({size:+e.target.value})};
+function fill(){for(const k of["period","from","to","text","size"])$(k).value=F[k];$("own").hidden=F.period!="own"}
+$("clear").onclick=()=>{clearTimeout(typing);Object.assign(F,{level:"",program:"",period:"",from:"",to:"",text:""});fill();set({})};
+for(const id of["pager","pager2"])$(id).onclick=e=>{const b=e.target.closest("button");if(b&&!b.disabled){set({page:+b.dataset.page});scrollTo(0,0)}};
+$("ask").onsubmit=e=>{e.preventDefault();token=$("token").value;pass.set(token);$("token").value="";load()};
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&F.page==1)load()});
+function theme(t){document.documentElement.dataset.theme=t;$("theme").textContent=t=="dark"?"Light":"Dark";$("theme").setAttribute("aria-label","Switch to the "+(t=="dark"?"light":"dark")+" theme");keep("sc-theme",t)}
+theme(mem("sc-theme")=="light"?"light":"dark");$("theme").onclick=()=>theme(document.documentElement.dataset.theme=="dark"?"light":"dark");
+fill();load();
+</script>
+</body>
+</html>

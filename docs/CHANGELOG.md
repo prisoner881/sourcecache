@@ -2,6 +2,12 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.26.0 — 2026-12-30
+
+- **Logs: a page of its own with everything that happened (`/logs`).** sourcecache notes its starts, stops, warnings and errors beside the database; `admin.events` adds the event files of other programs, such as the starts and finishes of the tools' runs. Filters for the kind, the program and the time, a search, and 50, 100, 250, 500 or 1,000 entries per page. Warnings are yellow, errors red. Page 1 renews itself; later pages stand still. Events are kept in UTC and shown in the time zone of the browser.
+- A source that rests ten minutes or longer on every interface is now a warning.
+- A client that leaves before the admin port has answered is no longer logged as an error.
+
 ## 0.25.0 — 2026-12-30
 
 - **A click on a row of a card opens its details beside the page.** The program that writes the card names a detail file per row (`details`); it can hold figures, facts, graphs over time, bars, tables and lists. The panel renews itself with the card, keeps its place, and closes with Esc, ✕ or a second click on the row. `GET /dashboard/detail.json` serves only files the card names, from the folder beside it.

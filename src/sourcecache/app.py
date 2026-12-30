@@ -7,9 +7,11 @@ import logging
 import signal
 import time
 
+from . import __version__
 from .admin import AdminServer
 from .certs import Authority
 from .config import Config
+from .events import EventHandler
 from .outbound import OutboundPool, raise_file_limit
 from .proxy import ProxyServer
 from .service import CacheService
@@ -85,6 +87,20 @@ class App:
 
 
 async def serve(config: Config, check_public_ips: bool = True) -> None:
+    notes = EventHandler(config.event_file) if config.event_file else None
+    if notes:
+        logging.getLogger("sourcecache").addHandler(notes)
+    try:
+        await _serve(config, check_public_ips)
+    except Exception as e:
+        log.error("sourcecache ended with an error: %s", e, extra={"event": "finish"})
+        raise
+    finally:
+        if notes:
+            logging.getLogger("sourcecache").removeHandler(notes)
+
+
+async def _serve(config: Config, check_public_ips: bool) -> None:
     before, now = raise_file_limit()
     log.info("open files allowed: %d (was %d)", now, before)
     app = App(config, check_public_ips)
@@ -96,9 +112,11 @@ async def serve(config: Config, check_public_ips: bool = True) -> None:
         except NotImplementedError:  # pragma: no cover - not on Linux
             pass
     await app.start()
-    log.info("sourcecache running; %d sources, %d outbound interface(s)", len(config.sources), len(app.pool.ifaces))
+    log.info("sourcecache " + __version__ + " running; %d sources, %d outbound interface(s)", len(config.sources), len(app.pool.ifaces),
+             extra={"event": "start"})
     try:
         await stop.wait()
     finally:
         log.info("stopping")
         await app.stop()
+        log.info("sourcecache stopped", extra={"event": "finish"})

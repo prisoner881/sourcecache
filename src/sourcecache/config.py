@@ -175,11 +175,17 @@ class Config:
     admin_listen: tuple[str, int] | None = ("127.0.0.1", 8099)
     admin_token: str | None = None
     admin_panels: list[Path] = field(default_factory=list)  # cards other programs add to the dashboard (dashboard.py)
+    admin_events: list[Path] = field(default_factory=list)  # event logs of other programs, shown with ours (events.py)
 
     ca_cert: Path = Path("ca/sourcecache-ca.pem")
     ca_key: Path = Path("ca/sourcecache-ca.key")
 
     database: str = "sourcecache.sqlite"
+
+    @property
+    def event_file(self) -> Path | None:
+        """Where sourcecache notes its own events: beside the database (none for one in memory)."""
+        return None if self.database == ":memory:" else Path(self.database + ".events.jsonl")
 
     max_ttl: float = MAX_TTL_CEILING
     prune_interval: float = 600.0
@@ -391,6 +397,8 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.admin_token = (merged.get("admin", {}) or {}).get("token") or None
     c.admin_panels = [(base_dir / Path(str(p)).expanduser()).resolve()
                       for p in (merged.get("admin", {}) or {}).get("panels") or []]
+    c.admin_events = [(base_dir / Path(str(p)).expanduser()).resolve()
+                      for p in (merged.get("admin", {}) or {}).get("events") or []]
 
     ca = merged.get("ca", {}) or {}
     c.ca_cert = (base_dir / ca.get("cert", c.ca_cert)).resolve()

@@ -44,8 +44,10 @@ FIELDS = ("at", "requests", "hits", "upstream", "refused", "failed", "bytes_in",
 NET = Path("/sys/class/net")
 
 
-def page() -> bytes:
-    return resources.files("sourcecache").joinpath("data/dashboard.html").read_bytes()
+def page(name: str = "dashboard") -> bytes:
+    """A page of the admin port, with the style they share."""
+    data = resources.files("sourcecache").joinpath("data")
+    return data.joinpath(name + ".html").read_bytes().replace(b"/*style.css*/", data.joinpath("style.css").read_bytes())
 
 
 def _counter(name: str, which: str) -> int | None:

@@ -10,6 +10,7 @@ listen:
 admin:
   token: change-me              # required by everything but /healthz when set
   # panels: [jobs.json]        # cards other programs add to the dashboard, see README
+  # events: [jobs.jsonl]       # event logs of other programs, shown on the page /logs with sourcecache's own, see README
 
 ca:
   cert: ca/sourcecache-ca.pem   # created by 'sourcecache init-ca'; relative to this file
