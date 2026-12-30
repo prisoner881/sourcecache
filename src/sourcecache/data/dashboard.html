@@ -119,13 +119,16 @@ function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.ma
 // the details of one row of a card, beside the page: whatever its program wrote, as facts, graphs, bars, tables and lists
 let seen=null;
 const rowButton=k=>[...document.querySelectorAll("[data-row]")].find(b=>b.dataset.row==k), units={number:short,bytes:size,"bytes/s":rate,percent:pct};
-function show(card,row,name){if(seen&&seen.card==card&&seen.row==row)return hide();seen={card,row,name,d:null,at:-1};$("dw-title").textContent=name;$("dw-note").textContent="Loading…";$("dw-do").hidden=true;$("dw").replaceChildren();$("dw").scrollTop=0;$("drawer").hidden=false;panels();$("dw-close").focus();detail()}
+function show(card,row,name){if(seen&&seen.card==card&&seen.row==row)return hide();seen={card,row,name,d:null};$("dw-title").textContent=name;$("dw-note").textContent="Loading…";$("dw-do").hidden=true;$("dw").replaceChildren();$("dw").scrollTop=0;$("drawer").hidden=false;panels();$("dw-close").focus();detail()}
 function hide(){if(!seen)return;const k=seen.card+"/"+seen.row;seen=null;$("drawer").hidden=true;panels();rowButton(k)?.focus({preventScroll:true})}
-async function detail(){const s=seen;if(!s)return;const p=D.panels[s.card],now=p?p.updated:0;if(s.at==now)return;
+async function detail(){const s=seen;if(!s||s.busy)return;s.busy=true;
  try{const r=await fetch(`/dashboard/detail.json?card=${s.card}&row=${encodeURIComponent(s.row)}`,{headers:token?{Authorization:"Bearer "+token}:{}});if(s!=seen)return;
   if(r.status==404){if(s.d){s.d.actions=s.asked&&s.asked.text?s.d.actions:[];acts();for(const b of $("dw-do").querySelectorAll("button"))b.disabled=true}$("dw-note").textContent=s.d?"No longer on the list · these are the last figures, from "+clock(s.d.updated):"There are no details for this row yet";return}
-  if(!r.ok)throw Error();const d=await r.json();if(s!=seen)return;s.d=d;s.at=now;drawer();if(!s.asked){s.asked={};progress()}else acts()
- }catch{if(s==seen)$("dw-note").textContent="The details could not be read; asking again shortly"}}
+  if(!r.ok)throw Error();const d=await r.json();if(s!=seen||s.d&&s.d.updated==d.updated||reading())return;s.d=d;drawer();if(!s.asked){s.asked={};progress()}else acts()
+ }catch{if(s==seen)$("dw-note").textContent="The details could not be read; asking again shortly"}finally{s.busy=false}}
+// not while a value is pointed at or text is marked: drawing again would take it away
+const reading=()=>{const g=getSelection();return seen.d&&(!!$("dw").querySelector(".tip:not([hidden])")||!g.isCollapsed&&$("dw").contains(g.anchorNode))};
+setInterval(()=>{if(!document.hidden)detail()},3000);
 // buttons: what the row's program offers; each asks once more before anything happens
 const post=(m,s,a)=>fetch("/dashboard/action.json?"+new URLSearchParams({card:s.card,row:s.row,...(a?{action:a}:{})}),{method:m,headers:token?{Authorization:"Bearer "+token}:{}});
 const going=s=>s.asked&&["asked","working"].includes(s.asked.state)&&D.at-s.asked.updated<900;
@@ -140,7 +143,7 @@ function acts(){const s=seen,box=$("dw-do"),A=s.d&&s.d.actions||[],q=s.asked||{}
   if(q.text&&D.at-q.updated<86400){const p=el("p",q.state=="failed"?"no":q.state=="done"?"yes":"",(A.find(a=>a.name==q.action)||{label:""}).label+": "+q.text+(q.state=="done"||q.state=="failed"?" ("+until(q.updated)+")":""));p.setAttribute("role","status");out.push(p)}}
  box.replaceChildren(...out);if(held)box.querySelector(`[data-act="${CSS.escape(held)}"]:not(:disabled)`)?.focus()}
 function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=["var(--blue)","var(--orange)"],box=el("div","parts"),later=[],scrolls=[...document.querySelectorAll("#dw .scroll,#dw .tags")].map(e=>e.scrollTop);
- $("dw-title").textContent=d.title||seen.name;$("dw-note").textContent=[d.note,d.updated?"updated "+clock(d.updated):""].filter(Boolean).join(" · ");
+ $("dw-title").textContent=d.title||seen.name;$("dw-note").textContent=[d.note,d.updated?"updated "+clock(d.updated,{hour:"numeric",minute:"2-digit",second:"2-digit"}):""].filter(Boolean).join(" · ");
  for(const p of d.parts||[]){const c=el("section","card"+(p.wide?" wide":"")),h=el("header");if(p.title){h.append(el("h3","",p.title));if(p.note){const x=el("small","",p.note);x.title=p.note;h.append(x)}c.append(h)}
   if(p.numbers){const x=el("div","now");x.style.margin=0;for(const[a,b]of p.numbers){const y=el("div");y.append(el("b","",typeof b=="number"?nf.format(b):b),el("span","",a));x.append(y)}c.append(x)}
   if(p.facts){const x=el("dl");for(const[a,b]of p.facts)x.append(el("dt","",a),el("dd","",typeof b=="number"?nf.format(b):b));c.append(x)}

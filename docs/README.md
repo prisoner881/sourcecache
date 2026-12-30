@@ -248,6 +248,8 @@ With `admin.token` set, send `Authorization: Bearer <token>`. The dashboard page
 
 A graph takes one or two columns of `history.rows`, whose first column is the time in seconds (one row a minute; `null` leaves a gap). `unit` is `number`, `bytes`, `bytes/s` or `percent`.
 
+**Fresh figures while a panel is open.** The page asks for the open row's file every 3 seconds. A program that wants to write it more often only while somebody looks can set the file's access time to 0 when writing it: each reading by the page sets it again (on file systems mounted with `relatime` or `strictatime`).
+
 **Buttons for a row.** Add `"actions": [{"name": "stop", "label": "Stop", "text": "End this job now?"}]` to a detail file. A click asks for confirmation with `text`, then sourcecache writes `<card>.d/actions/<row>.json`: `{"action": "stop", "state": "asked", "text": "…", "at": …, "updated": …}`. The card's program carries it out and replaces the file with `state` `working`, `done` or `failed` and its own `text`. While one is under way no other is accepted (for at most 15 minutes without an update). A POST from another site's page is refused.
 
 **The event log.** sourcecache notes its starts, stops, warnings and errors in `<database>.events.jsonl` (the same message at most once in 10 minutes). `admin.events` lists files of other programs to show with them. One JSON object per line, times in UTC; the page shows them in the browser's time zone. A program that writes `event` `start` and `finish` gets its sessions under "Starts and finishes".

@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.28.2 — 2026-12-30
+
+- **The open details panel follows its file.** It asks for the details every 3 seconds (before: when the card itself had changed) and shows the seconds of the last update. It waits while you point at a graph or have text selected.
+
 ## 0.28.1 — 2026-12-30
 
 - **Details of a row: the cards line up.** Two cards side by side have the same height, and a long note stays on one line (shortened with "…", in full when you point at it).
