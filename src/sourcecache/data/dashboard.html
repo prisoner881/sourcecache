@@ -25,16 +25,18 @@
   <button class="btn" id="theme">Light</button></div>
  <form id="ask" class="card" hidden><h2>This sourcecache asks for a token</h2><label>Admin token<input type="password" id="token" autocomplete="off"></label><button class="btn">Open the dashboard</button></form>
  <div class="grid" id="grid" hidden>
-  <section class="card" id="overview"><header><h2>Service</h2></header><dl id="service"></dl></section>
-  <section class="card"><header><h2>Answered from cache</h2><small>since the start</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-hit" role="img"></svg><dl id="d-hit"></dl></div></section>
-  <section class="card"><header><h2>CPU</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-cpu" role="img"></svg><dl id="d-cpu"></dl></div></section>
-  <section class="card"><header><h2>Memory</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-mem" role="img"></svg><dl id="d-mem"></dl></div></section>
+  <div class="first">
+   <section class="card" id="overview"><header><h2>Service</h2></header><dl id="service"></dl></section>
+   <section class="card"><header><h2>Cache hits</h2><small>since start</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-hit" role="img"></svg><dl id="d-hit"></dl></div></section>
+   <section class="card"><header><h2>CPU</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-cpu" role="img"></svg><dl id="d-cpu"></dl></div></section>
+   <section class="card"><header><h2>Memory</h2><small>this machine</small></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-mem" role="img"></svg><dl id="d-mem"></dl></div></section>
+   <section class="card"><header><h2>Database</h2></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-disk" role="img"></svg><dl id="d-disk"></dl></div></section>
+  </div>
   <section class="card w2"><header><h2>Requests</h2><small>per minute</small></header><div class="now" id="n-req"></div><div class="plot" id="p-req"></div></section>
   <section class="card w2"><header><h2>Refused and failed</h2><small>outbound requests per minute</small></header><div class="now" id="n-bad"></div><div class="plot" id="p-bad"></div></section>
   <section class="card w2" id="network"><header><h2>Network</h2><small>all outbound interfaces together</small></header><div class="now" id="n-net"></div><div class="plot" id="p-net"></div></section>
   <section class="card w2" id="connections"><header><h2>Connections</h2><small id="connote"></small><button class="btn" id="conview"></button></header><div class="now" id="n-con"></div><div class="plot" id="p-con"></div></section>
-  <section class="card w2"><header><h2>CPU and memory</h2><small>% in use</small></header><div class="now" id="n-use"></div><div class="plot" id="p-use"></div></section>
-  <section class="card w2"><header><h2>Database</h2></header><div class="gauge"><svg viewBox="0 0 120 120" id="g-disk" role="img"></svg><dl id="d-disk"></dl></div></section>
+  <section class="card w4"><header><h2>CPU and memory</h2><small>% in use</small></header><div class="now" id="n-use"></div><div class="plot" id="p-use"></div></section>
   <section class="card w2" id="busy"><header><h2>Busiest sources</h2><small>requests since the start</small></header><div class="now" id="n-busy"></div><div class="bars" id="b-busy"></div></section>
   <section class="card w2"><header><h2>What fills the database</h2><small>compressed size of the stored answers</small></header><div class="now" id="n-fill"></div><div class="bars" id="b-fill"></div></section>
   <section class="card w4" id="sources"><header><h2>Sources</h2><small>since the start</small><button class="btn" id="more"></button></header><div class="scroll"><table id="t-src"></table></div></section>

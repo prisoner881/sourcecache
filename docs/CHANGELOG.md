@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.27.1 — 2026-12-30
+
+- The dashboard's first row holds all four rings: Database moved up beside Memory, and the tiles are narrower, with the numbers below the ring. The CPU and memory graph has the full width.
+
 ## 0.27.0 — 2026-12-30
 
 - **The dashboard shows the connections, beside Network.** In (from the tools to sourcecache's ports) and out (to sources, sites and WHOIS servers): opened per minute, open now, and since the start; a button switches the graph to how many are open at once. TCP only; DNS questions over UDP have no connection. The graphs' minutes from before the update are kept.
