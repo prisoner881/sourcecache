@@ -2,8 +2,9 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
-## Unreleased
+## 0.29.2 — 2026-12-30
 
+- **Wikidata has one limit for all addresses** (`outbound.shared_limits.wikidata`: a question every 6 seconds). Wikimedia's robot policy counts a client over all its addresses and allows one question at a time; ours went out from every address side by side, until it blocked structurefinder by its User-Agent. Its refusal (403) now rests both of its hosts for 6 hours; before, it was passed on as an answer and the next question followed at once.
 - **Cards of other programs can keep their column widths** (`"Name|20"` in `columns`): the columns no longer move when the figures change, and a text that is too long ends in "…".
 
 ## 0.29.1 — 2026-12-30

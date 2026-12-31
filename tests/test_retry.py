@@ -439,6 +439,18 @@ def test_one_refusal_of_a_shared_limit_rests_all_its_hosts(tmp_path, upstream, w
     run(t())
 
 
+def test_a_403_that_means_refused_rests_a_shared_limit(tmp_path, upstream, whois_upstream):
+    """Wikidata's "respect our robot policy" is a 403: it was passed on as an answer, and 700 questions followed."""
+    async def t():
+        async with running(tmp_path, upstream, extra=_shared_cfg(upstream, whois_upstream)) as (app, *_):
+            app.pool.refused("crt.sh", app.pool.ifaces[0], 6 * 3600, kind="http_403", retry_from="source setting")
+            left = (await app.service.stats())["resting"]
+            assert all(v > 21000 for h in ("crt.sh", "dns.google") for v in left[h].values())
+            assert len(left["crt.sh"]) == len(app.pool.ifaces)
+
+    run(t())
+
+
 def test_a_whois_refusal_rests_the_shared_limit_too(tmp_path, upstream, whois_upstream):
     extra = _shared_cfg(upstream, whois_upstream)
 
@@ -484,11 +496,14 @@ def test_a_shared_limit_has_one_pace_and_a_short_queue(tmp_path, upstream, whois
 
 def test_shared_limits_are_checked_and_can_be_switched_off(tmp_path):
     c = config.parse({}, base_dir=tmp_path)
-    assert [g.name for g in c.shared_limits] == ["godaddy"] and "whois.brandsight.com" in c.shared_limits[0].hosts
+    assert [g.name for g in c.shared_limits] == ["godaddy", "wikidata"] and "whois.brandsight.com" in c.shared_limits[0].hosts
+    # Wikimedia counts all our addresses together and blocks who asks faster (403): one pace, one refusal for all
+    w = next(s for s in c.sources if s.name == "wikidata")
+    assert set(w.hosts) == set(c.shared_limits[1].hosts) and w.rate_limit_status == (403,) and w.rate_limit_cooldown == 6 * 3600
     with pytest.raises(config.ConfigError):
         config.parse({"outbound": {"shared_limits": {"a": {"hosts": ["x.test"]}, "b": {"hosts": ["x.test"]}}}},
                      base_dir=tmp_path)
-    assert config.parse({"outbound": {"shared_limits": {"godaddy": None}}}, base_dir=tmp_path).shared_limits == []
+    assert config.parse({"outbound": {"shared_limits": {"godaddy": None, "wikidata": None}}}, base_dir=tmp_path).shared_limits == []
 
 
 def test_another_name_of_the_same_servers_shares_the_limit(tmp_path, upstream, monkeypatch):

@@ -63,6 +63,12 @@ outbound:
       servers: ["*.godaddyrdap.com"]
       interval: 12s
       max_wait: 60s           # a longer queue is answered 429 with Retry-After
+    # Wikimedia's robot policy: one question at a time for all our addresses together, and five seconds' pause
+    # after one that took long. Asked faster, it blocks the tool by its User-Agent (403, Dec 2026).
+    wikidata:
+      hosts: [query.wikidata.org, www.wikidata.org]
+      interval: 6s
+      max_wait: 60s
 
 # user_agent: "Your Company you@example.com"   # replaces a missing or generic client User-Agent
 #   (curl, python-httpx, ...) for every source; a source's own user_agent wins. Set it in your
@@ -387,7 +393,9 @@ sources:
   - name: wikidata                    # structurefinder, domainfinder
     hosts: [query.wikidata.org, www.wikidata.org]
     ttl: 7d
-    limits: {concurrency: 1, interval: 1s}
+    limits: {concurrency: 1, interval: 1s}   # and one pace for all addresses: outbound.shared_limits
+    rate_limit_status: [403]           # "Please respect our robot policy": nobody asks for a while
+    rate_limit_cooldown: 6h
 
   - name: entra                       # structurefinder, domainfinder (tenant discovery only)
     hosts: [login.microsoftonline.com]
