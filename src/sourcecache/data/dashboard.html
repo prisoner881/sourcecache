@@ -167,7 +167,7 @@ function draw(){const cards=()=>[...document.querySelectorAll("#grid .card")],be
  fill();const c=cards();if(scrollY>0&&i>=0&&c.length==before.length){const d=c[i].getBoundingClientRect().top-y;if(Math.abs(d)>.5)scrollBy({top:d,behavior:"instant"})}}
 function fill(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||Array(14).fill(0),st=D.history.step;
  const fresh=D.history.notes.length>0;
- dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1),v]),["Being fetched now",n(D.in_flight)]]);
+ dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[(k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1))+" address",v]),["Requests waiting for the internet",n(D.in_flight)]]);
  gauge("g-hit",t.requests?100*t.hits/t.requests:null,"Answered from cache");
  dl("d-hit",[["Requests",n(t.requests)],["From cache",n(t.hits)],["Sent out",n(t.upstream)]]);
  gauge("g-cpu",m.cpu,"CPU in use",1);dl("d-cpu",[["Cores",n(m.cores)],["Load",m.load.toFixed(1)]]);
