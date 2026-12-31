@@ -45,7 +45,9 @@ def _answer_headers(status: int, headers: list[tuple[str, str]]) -> list[tuple[s
 
 # Library and command-line defaults that identify no one. Sources such as SEC and
 # Wikidata refuse them, so a source's ``user_agent`` replaces them (and a missing one).
-CONTACT = re.compile(r"@|https?://|\bwww\.", re.IGNORECASE)  # an e-mail address or a web address
+# An e-mail address or a web address. "@" alone was enough once: a script's unevaluated "$(grep ...@...)" went to
+# Wikimedia as our contact (Dec 2026).
+CONTACT = re.compile(r"[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+|https?://\w|\bwww\.\w", re.IGNORECASE)
 GENERIC_UA = re.compile(
     r"^(curl|wget|python-httpx|httpx|python-requests|python-urllib|aiohttp|go-http-client|okhttp|java"
     r"|libwww-perl|node-fetch|undici|axios|node)\b", re.IGNORECASE)

@@ -1077,3 +1077,17 @@ def test_stats_asked_again_meanwhile_is_counted_once(tmp_path):
         finally:
             await st.close()
     asyncio.run(go())
+
+
+def test_a_contact_must_be_an_address():
+    """An unevaluated "$(grep '...@...' file)" reached Wikimedia as our contact."""
+    from sourcecache.service import upstream_headers
+    src = config.Source(name="wikidata", hosts=["query.wikidata.org"], user_agent="Acme ops@example.com")
+
+    def sent(ua):
+        return dict(upstream_headers(src, [("User-Agent", ua)]))["User-Agent"]
+
+    broken = "tool/1.0 ($(grep -o '[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]*' settings.yaml | head -1))"
+    assert sent(broken) == f"{broken} (Acme ops@example.com)"
+    for good in ("tool/1.0 (me@example.org)", "tool/1.0 (+https://example.org/bot)", "tool/1.0 (www.example.org)"):
+        assert sent(good) == good

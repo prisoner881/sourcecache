@@ -554,3 +554,31 @@ def test_a_failed_name_lookup_does_not_stop_a_question(tmp_path, upstream, monke
             assert await app.pool.acquire("rdap.some.test", app.config.default_limits, set())
 
     run(t())
+
+
+def test_a_shared_limit_can_use_one_interface_only(tmp_path, upstream, whois_upstream):
+    """Wikimedia wants to know a client by one address: no other stands in, not even while that one is down."""
+    extra = _shared_cfg(upstream, whois_upstream)
+    only = extra["outbound"]["interfaces"][1]["name"]
+    extra["outbound"]["shared_limits"]["reg"]["interface"] = only
+
+    async def t():
+        async with running(tmp_path, upstream, extra=extra) as (app, c, *_):
+            rs = await asyncio.gather(*(c.get(f"https://crt.sh/?q=o{n}&output=json") for n in range(4)))
+            assert [r.status_code for r in rs] == [200] * 4
+            assert {i.name: i.requests for i in app.pool.ifaces if i.requests} == {only: 4}
+            app.pool.rest("crt.sh", next(i for i in app.pool.ifaces if i.name == only), 60)
+            assert (await c.get("https://crt.sh/?q=o9&output=json")).status_code == 429
+            assert upstream.count("q=o9") == 0
+
+    run(t())
+
+
+def test_shared_limit_settings_are_merged_key_by_key(tmp_path):
+    ifs = [{"name": "a", "address": "127.0.0.1"}, {"name": "b", "address": "127.0.0.2"}]
+    c = config.parse({"outbound": {"interfaces": ifs, "shared_limits": {"wikidata": {"interface": "b"}}}}, base_dir=tmp_path)
+    god, wiki = c.shared_limits
+    assert (god.name, god.interface, wiki.interface, wiki.interval) == ("godaddy", None, "b", 6.0)
+    assert "query.wikidata.org" in wiki.hosts
+    with pytest.raises(config.ConfigError):
+        config.parse({"outbound": {"interfaces": ifs, "shared_limits": {"wikidata": {"interface": "z"}}}}, base_dir=tmp_path)

@@ -502,6 +502,8 @@ class OutboundPool:
                 await asyncio.sleep(0.25)
                 continue
             cands = [i for i in self.ifaces if i.up and i.name not in tried]
+            if group is not None and group.interface:  # one address for this service, never another in its place
+                cands = [i for i in cands if i.name == group.interface]
             if not cands:
                 raise AllInterfacesResting(0.0)
             if keyed:

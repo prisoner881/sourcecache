@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## 0.29.3 — 2026-12-31
+
+- **A shared limit can use one address only** (`outbound.shared_limits.NAME.interface`). Wikimedia asks its clients not to change addresses; its questions can now leave from one interface, and wait while that one is down. Your settings for a shared limit are merged with the built-in ones key by key (before, naming one limit dropped the others).
+- **A contact must be an address.** A tool's User-Agent counted as having a contact when it held an "@" anywhere, so a script's unevaluated shell text was sent as one. Now it takes an e-mail or web address; without one the operator's contact is added.
+
 ## 0.29.2 — 2026-12-30
 
 - **Wikidata has one limit for all addresses** (`outbound.shared_limits.wikidata`: a question every 6 seconds). Wikimedia's robot policy counts a client over all its addresses and allows one question at a time; ours went out from every address side by side, until it blocked structurefinder by its User-Agent. Its refusal (403) now rests both of its hosts for 6 hours; before, it was passed on as an answer and the next question followed at once.

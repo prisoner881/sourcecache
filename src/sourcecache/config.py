@@ -93,6 +93,7 @@ class SharedLimit:
     interval: float  # seconds between questions to any of the hosts, from whichever interface
     max_wait: float = 60.0  # a longer queue than this is answered "ask again later" (429)
     servers: tuple[str, ...] = ()  # patterns: an rdap.* or whois.* host whose name leads to such a server joins
+    interface: str | None = None  # ask from this outbound interface only (its name); None: all in turn
 
 
 @dataclass
@@ -467,7 +468,10 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
     c.host_backoff_max = duration(out.get("host_backoff_max", "1d"), "outbound.host_backoff_max")
     c.default_limits = Limits.parse(out.get("default_limits"))
     seen: set[str] = set()
-    for name, raw in (out.get("shared_limits") or {}).items():
+    limits = {**(d["outbound"].get("shared_limits") or {})}  # by name: a user's keys override the defaults' one by one
+    for name, own in ((raw.get("outbound") or {}).get("shared_limits") or {}).items():
+        limits[name] = {**(limits.get(name) or {}), **own} if own else None
+    for name, raw in limits.items():
         if not raw:  # switched off in the user's file
             continue
         hosts = tuple(str(h).lower() for h in raw.get("hosts") or [])
@@ -475,9 +479,12 @@ def parse(raw: dict, base_dir: Path | None = None) -> Config:
         if not (hosts or servers) or seen & set(hosts):
             raise ConfigError(f"outbound.shared_limits.{name}: list its hosts or servers, each host in one group only")
         seen |= set(hosts)
+        only = str(raw["interface"]) if raw.get("interface") else None
+        if only and only not in names:
+            raise ConfigError(f"outbound.shared_limits.{name}.interface: {only!r} is not one of outbound.interfaces")
         c.shared_limits.append(SharedLimit(
             str(name), hosts, duration(raw.get("interval", "1s"), f"outbound.shared_limits.{name}.interval"),
-            duration(raw.get("max_wait", "60s"), f"outbound.shared_limits.{name}.max_wait"), servers))
+            duration(raw.get("max_wait", "60s"), f"outbound.shared_limits.{name}.max_wait"), servers, only))
 
     if str(merged.get("passthrough", "reject")) != "reject":
         raise ConfigError("passthrough: no longer available. sourcecache serves sources only and never relays "
