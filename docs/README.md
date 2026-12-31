@@ -234,6 +234,8 @@ With `admin.token` set, send `Authorization: Bearer <token>`. The dashboard page
  "columns": ["Name", "Done"], "rows": [["first", 12], ["second", 7]]}
 ```
 
+**Fixed column widths.** Without more, columns fit their contents and move when these change. Write every column as `"Name|20"` to keep them still: the number is its share of the width, `"Done|>8"` also sets it to the right. A text too long for its column ends in "…" and is shown in full when you point at it.
+
 **Details of a row.** Add `"details": ["first", "second"]` to the card, one name per row (letters, digits, `.`, `_`, `-`). A click on a row then opens a panel beside the page, filled from `<card>.d/first.json` next to the card's file (at most 1 MB). Each entry of `parts` is one box; `wide` gives it the full width.
 
 ```json

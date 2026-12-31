@@ -107,10 +107,13 @@ function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.ma
  D.panels.forEach((p,card)=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
   h.append(el("h2","",p.title));h.append(el("small","",(p.note||"")+(p.updated?(p.note?" · ":"")+(age>180?"not updated for "+span(age):"updated "+clock(p.updated)):"")));c.append(h);
   if(p.facts.length){const d=el("div","now");for(const[a,b]of p.facts){const x=el("div");x.append(el("b","",b),el("span","",a));d.append(x)}c.append(d)}
-  if(p.columns.length){const s=el("div","scroll"),t=el("table"),num=i=>p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");
-   p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",x)));th.append(hd);
-   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v)));
-    const row=p.details[p.rows.indexOf(r)];if(row){const b=el("button","",tr.cells[0].textContent);b.dataset.row=card+"/"+row;b.title="Show the details";tr.cells[0].replaceChildren(b);tr.className="open"+(seen&&seen.card==card&&seen.row==row?" sel":"");tr.onclick=()=>show(card,row,b.textContent)}
+  if(p.columns.length){const s=el("div","scroll"),t=el("table"),hd=el("tr"),th=el("thead"),tb=el("tbody"),
+     W=p.columns.map(x=>x.match(/^(.*)\|(>?)(\d+)$/)),fixed=W.every(Boolean), // "Name|20": 20 parts wide, "Name|>8": to the right
+     num=i=>fixed?W[i][2]==">":p.rows.length&&p.rows.every(r=>typeof r[i]=="number");
+   if(fixed){const g=el("colgroup"),sum=W.reduce((a,w)=>a+ +w[3],0);t.className="fixed";for(const w of W){const k=el("col");k.style.width=100*w[3]/sum+"%";g.append(k)}t.append(g)}
+   p.columns.forEach((x,i)=>{const h=el("th",num(i)?"":"l",fixed?W[i][1]:x);if(fixed)h.title=W[i][1];hd.append(h)});th.append(hd);
+   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>{const td=el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v);if(fixed)td.title=td.textContent;tr.append(td)});
+    const row=p.details[p.rows.indexOf(r)];if(row){const b=el("button","",tr.cells[0].textContent);b.dataset.row=card+"/"+row;b.title=(fixed?b.textContent+": show":"Show")+" the details";tr.cells[0].replaceChildren(b);tr.className="open"+(seen&&seen.card==card&&seen.row==row?" sel":"");tr.onclick=()=>show(card,row,b.textContent)}
     tb.append(tr)}
    if(!p.rows.length){const tr=el("tr"),td=el("td","","Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}
    t.append(th,tb);s.append(t);c.append(s)}

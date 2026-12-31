@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## Unreleased
+
+- **Cards of other programs can keep their column widths** (`"Name|20"` in `columns`): the columns no longer move when the figures change, and a text that is too long ends in "…".
+
 ## 0.29.1 — 2026-12-30
 
 - **GoDaddy's other names share its limit too** (`shared_limits.*.servers`). Wild West Domains, 123-reg, Uniregistrar, Mesh Digital, Blue Razor and dozens of small brands use GoDaddy's own RDAP and WHOIS servers. Asked while GoDaddy had us blocked, they started its 24 hours again: 19 of 20 such restarts since December 24 came within seconds of a question of ours, twelve of them under such a name, so the block never ended. An `rdap.*` or `whois.*` host is now looked up before its first question, and joins the limit (and its rest) when its name leads to a server listed there.

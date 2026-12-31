@@ -56,6 +56,7 @@ th button:hover{color:var(--text)}
 td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
 th:first-child,td:first-child{text-align:left;padding-left:0}
 td.l,th.l{text-align:left}
+table.fixed{table-layout:fixed;min-width:1100px}.fixed th,.fixed td{overflow:hidden;text-overflow:ellipsis}.fixed tr.open button{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 tbody tr:hover{background:var(--hover)}tbody tr:last-child td{border-bottom:0}
 .bar{display:inline-block;vertical-align:middle;width:84px;height:8px;border-radius:4px;background:var(--track);margin-right:9px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--blue);border-radius:0 4px 4px 0}
