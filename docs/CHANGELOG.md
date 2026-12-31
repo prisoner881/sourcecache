@@ -2,6 +2,11 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## Unreleased
+
+- **The dashboard stays where you scrolled to.** Each refresh took the cards of other programs out and put them back, so the page was shorter for a moment and jumped. They now change in place, and what is at the top of the window stays there when a card above it grows or shrinks.
+- **The columns of all tiles have fixed widths.** Those of Sources, Public IPs, Resting hosts and Requests with a key followed the figures in them and moved at every refresh.
+
 ## 0.29.3 — 2026-12-31
 
 - **A shared limit can use one address only** (`outbound.shared_limits.NAME.interface`). Wikimedia asks its clients not to change addresses; its questions can now leave from one interface, and wait while that one is down. Your settings for a shared limit are merged with the built-in ones key by key (before, naming one limit dropped the others).

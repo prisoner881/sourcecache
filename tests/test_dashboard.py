@@ -169,3 +169,12 @@ def test_buttons_of_a_row(tmp_path, upstream):
                 assert (await ask("GET")).json()["text"] == "Stopped."
                 assert (await ask()).status_code == 202          # a new wish once the last one is done
     run(t())
+
+
+def test_the_tiles_columns_have_fixed_widths():
+    """The tables are drawn again every ten seconds: a column must not follow the text it holds."""
+    import re
+    text = dashboard.page().decode()
+    calls = re.findall(r' grid\("([\w-]+)".*?w:\[([\d,]+)\]\}\)', text)
+    assert {name for name, _ in calls} == {"t-src", "t-ip", "t-rest", "t-key"} == set(re.findall(r'grid\("(t-[\w-]+)"', text))
+    assert ".fixed{table-layout:fixed" in text and "forEach(e=>e.remove());\n D.panels" not in text

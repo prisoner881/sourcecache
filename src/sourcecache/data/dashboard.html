@@ -92,18 +92,19 @@ function plot(id,series,fmt,fixed,src){ // series: [name,color,values]; one axis
  if(!pts.length)g.append(sv("text",{x:(L+W)/2,y:H/2,"text-anchor":"middle"},src?"No figures yet":"The first minute is being counted…"));
  box.replaceChildren(g,tip)}
 function now(id,items){$(id).replaceChildren(...items.map(([v,l,c])=>{const d=el("div"),s=el("span");if(c){const i=el("i");i.style.background=c;s.append(i)}s.append(l);d.append(el("b","",v),s);return d}))}
-function grid(id,cols,rows,opt={}){ // cols: [title,show,left?]; a row holds the raw values, so that sorting is by value
+function grid(id,cols,rows,opt){ // opt.w: how wide each column is, in parts: never by what it holds. cols: [title,show,left?]; a row holds the raw values, so that sorting is by value
  const t=$(id),so=sorts[id];if(so)rows=[...rows].sort((a,b)=>(a[so[0]]<b[so[0]]?-1:a[so[0]]>b[so[0]]?1:0)*so[1]);
  const h=el("tr");cols.forEach(([c,,l],i)=>{const th=el("th",l?"l":"");th.scope="col";if(so){const b=el("button","",c+(so[0]==i?(so[1]>0?" ▲":" ▼"):""));b.onclick=()=>{sorts[id]=so[0]==i?[i,-so[1]]:[i,i?-1:1];draw()};th.setAttribute("aria-sort",so[0]==i?(so[1]>0?"ascending":"descending"):"none");th.append(b)}else th.textContent=c;h.append(th)});
  const head=el("thead"),body=el("tbody");head.append(h);
- for(const r of opt.max?rows.slice(0,opt.max):rows){const tr=el("tr");cols.forEach(([,f,l],i)=>{const td=el("td",l?"l":""),v=f?f(r[i],r):r[i];v instanceof Node?td.append(v):td.textContent=v;tr.append(td)});body.append(tr)}
- t.replaceChildren(head,body);if(!rows.length){const td=el("td","",opt.none||"Nothing to show");td.colSpan=cols.length;const tr=el("tr");tr.append(td);body.append(tr)}}
+ for(const r of opt.max?rows.slice(0,opt.max):rows){const tr=el("tr");cols.forEach(([,f,l],i)=>{const td=el("td",l?"l":""),v=f?f(r[i],r):r[i];v instanceof Node?td.append(v):td.textContent=td.title=v;tr.append(td)});body.append(tr)}
+ const g=el("colgroup"),sum=opt.w.reduce((a,w)=>a+w,0);t.className="fixed";t.style.minWidth=sum*6.5+"px";for(const w of opt.w){const k=el("col");k.style.width=100*w/sum+"%";g.append(k)}
+ t.replaceChildren(g,head,body);if(!rows.length){const td=el("td","",opt.none||"Nothing to show");td.colSpan=cols.length;const tr=el("tr");tr.append(td);body.append(tr)}}
 function share(v,r){if(v<0)return "–";const f=document.createDocumentFragment(),b=el("span","bar"),i=el("i");i.style.width=v+"%";b.append(i);const q=el("span","q",pct(v));f.append(b,q);return f}
 function bars(id,rows,fmt){const box=typeof id=="string"?$(id):id; // rows: [name,[[value,color,what]...]]; widths against the longest row
  const max=Math.max(1,...rows.map(r=>r[1].reduce((a,x)=>a+x[0],0)));
  box.replaceChildren(...rows.flatMap(([nm,parts])=>{const sum=parts.reduce((a,x)=>a+x[0],0),d=el("div");d.title=nm+": "+parts.map(x=>fmt(x[0])+" "+x[2]).join(", ");
-  for(const[v,c]of parts)if(v>0){const i=el("i");i.style.background=c;i.style.width=100*v/max+"%";d.append(i)}return [el("span","",nm),d,el("b","",fmt(sum))]}))}
-function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.map(e=>(e.querySelector(".scroll")||{}).scrollTop||0),at=document.activeElement&&document.activeElement.dataset.row;old.forEach(e=>e.remove());
+  for(const[v,c]of parts)if(v>0){const i=el("i");i.style.background=c;i.style.width=100*v/max+"%";d.append(i)}const l=el("span","",nm);l.title=nm;return [l,d,el("b","",fmt(sum))]}))}
+function panels(){const old=[...document.querySelectorAll(".extra")],now=[],tops=old.map(e=>(e.querySelector(".scroll")||{}).scrollTop||0),at=document.activeElement&&document.activeElement.dataset.row; // changed in place: with the cards taken out the page is shorter for a moment, and jumps
  D.panels.forEach((p,card)=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
   h.append(el("h2","",p.title));h.append(el("small","",(p.note||"")+(p.updated?(p.note?" · ":"")+(age>180?"not updated for "+span(age):"updated "+clock(p.updated)):"")));c.append(h);
   if(p.facts.length){const d=el("div","now");for(const[a,b]of p.facts){const x=el("div");x.append(el("b","",b),el("span","",a));d.append(x)}c.append(d)}
@@ -117,7 +118,8 @@ function panels(){const old=[...document.querySelectorAll(".extra")],tops=old.ma
     tb.append(tr)}
    if(!p.rows.length){const tr=el("tr"),td=el("td","","Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}
    t.append(th,tb);s.append(t);c.append(s)}
-  $("grid").insertBefore(c,$("busy"));const s=c.querySelector(".scroll");if(s)s.scrollTop=tops[card]||0});
+  now.push(c);old[card]?old[card].replaceWith(c):$("grid").insertBefore(c,$("busy"))});
+ old.slice(now.length).forEach(e=>e.remove());now.forEach((c,i)=>{const s=c.querySelector(".scroll");if(s)s.scrollTop=tops[i]||0});
  if(at)rowButton(at)?.focus({preventScroll:true})}
 // the details of one row of a card, beside the page: whatever its program wrote, as facts, graphs, bars, tables and lists
 let seen=null;
@@ -160,7 +162,10 @@ function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=
   if(p.list){const x=el("div","tags");x.tabIndex=0;x.append(...p.list.map(v=>el("span","",v)));c.append(p.list.length?x:el("p","none",p.none||"Nothing to show"))}
   box.append(c)}
  $("dw").replaceChildren(box);later.forEach(f=>f());document.querySelectorAll("#dw .scroll,#dw .tags").forEach((e,i)=>e.scrollTop=scrolls[i]||0);$("dw").scrollTop=top}
-function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||Array(14).fill(0),st=D.history.step;
+// what is at the top of the window stays there while the cards above it change their height
+function draw(){const cards=()=>[...document.querySelectorAll("#grid .card")],before=cards(),i=before.findIndex(c=>c.getBoundingClientRect().bottom>60),y=i<0?0:before[i].getBoundingClientRect().top;
+ fill();const c=cards();if(scrollY>0&&i>=0&&c.length==before.length){const d=c[i].getBoundingClientRect().top-y;if(Math.abs(d)>.5)scrollBy({top:d,behavior:"instant"})}}
+function fill(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.history.notes.at(-1)||Array(14).fill(0),st=D.history.step;
  const fresh=D.history.notes.length>0;
  dl("service",[["Version",D.version],["Running for",span(D.uptime)],["Started",new Date((D.at-D.uptime)*1e3).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})],...Object.entries(D.listen).map(([k,v])=>[k=="dns"?"DNS":k[0].toUpperCase()+k.slice(1),v]),["Being fetched now",n(D.in_flight)]]);
  gauge("g-hit",t.requests?100*t.hits/t.requests:null,"Answered from cache");
@@ -185,15 +190,15 @@ function draw(){if(!D)return;const t=D.totals,db=D.database,m=D.machine,last=D.h
  bars("b-fill",big("bytes",8).map(x=>[x.name,[[x.bytes,B,"stored"]]]),size);
  const src=D.sources.map(s=>[s.name,s.requests,s.requests?100*s.hits/s.requests:-1,s.upstream,s.errors,s.stale,s.entries,s.bytes]),N=12;
  $("more").hidden=src.length<=N;$("more").textContent=all?"Show the first "+N:"Show all "+src.length;
- grid("t-src",[["Source"],["Requests",n],["From cache",share],["Sent out",n],["Errors",n],["Old answer stood in",n],["Stored answers",n],["Stored size",size]],src,{max:all?0:N});
+ grid("t-src",[["Source"],["Requests",n],["From cache",share],["Sent out",n],["Errors",n],["Old answer stood in",n],["Stored answers",n],["Stored size",size]],src,{max:all?0:N,w:[26,14,26,14,12,22,18,16]});
  const I=D.interfaces,num=x=>+(x.name.match(/\d+$/)||[0])[0];
  $("ipnote").textContent=I.length+" in use · requests since the start, traffic since the machine started";$("iptab").textContent=table?"Show tiles":"Show table";
  $("ips").hidden=table;$("iptable").hidden=!table;
  if(!table)$("ips").replaceChildren(...I.map(i=>{const worn=i.requests>50&&i.errors/i.requests>.4,c=el("div","ip"+(worn?" warn":""));c.append(el("b","",i.public_ip||i.name),el("span","",i.name),el("span","",n(i.requests)+" requests"),el("span","","↓ "+size(i.bytes_in)+" in"),el("span","","↑ "+size(i.bytes_out)+" out"));if(worn)c.append(el("span","","⚠ "+pct(100*i.errors/i.requests)+" failed"));return c}));
- else grid("t-ip",[["Interface",(v,r)=>r[7]],["Public IP",null,1],["Requests",n],["Failed",n],["Refused",n],["In",size],["Out",size]],I.map(i=>[num(i),i.public_ip||"–",i.requests,i.errors,i.rate_limited,i.bytes_in||0,i.bytes_out||0,i.name]));
+ else grid("t-ip",[["Interface",(v,r)=>r[7]],["Public IP",null,1],["Requests",n],["Failed",n],["Refused",n],["In",size],["Out",size]],I.map(i=>[num(i),i.public_ip||"–",i.requests,i.errors,i.rate_limited,i.bytes_in||0,i.bytes_out||0,i.name]),{w:[16,22,16,14,14,16,16]});
  $("restnote").textContent=D.resting_hosts?n(D.resting_hosts)+" asked us to slow down or did not answer"+(D.resting_hosts>D.resting.length?", the first "+D.resting.length+" shown":""):"";
- grid("t-rest",[["Host"],["Resting on",v=>v+" of "+I.length+" IPs"],["Asked again",(v)=>"by "+until(D.at+v)]],D.resting.map(r=>[r.host,r.addresses,r.seconds]),{none:"No host is resting"});
- grid("t-key",[["Key"],["Sent",n],["Refused",n],["Resting",v=>v?"until "+until(D.at+v):"no"]],D.keys.map(k=>[k.key,k.sent,k.refused,k.seconds]),{none:"No request with a key yet"});
+ grid("t-rest",[["Host"],["Resting on",v=>v+" of "+I.length+" IPs"],["Asked again",(v)=>"by "+until(D.at+v)]],D.resting.map(r=>[r.host,r.addresses,r.seconds]),{none:"No host is resting",w:[42,20,20]});
+ grid("t-key",[["Key"],["Sent",n],["Refused",n],["Resting",v=>v?"until "+until(D.at+v):"no"]],D.keys.map(k=>[k.key,k.sent,k.refused,k.seconds]),{none:"No request with a key yet",w:[42,12,12,20]});
  panels();$("foot").textContent="Version "+D.version;
  document.querySelectorAll("#range button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.h==hours))}
 function say(s,c){$("state").textContent=s;$("dot").className="dot "+(c||"")}
