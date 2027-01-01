@@ -2,7 +2,9 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
-## Unreleased
+## 1.0.0 — 2026-12-31
+
+The first stable release: 0.29.2 and 0.29.3 ran for 24 hours, with more than 30 scans at a time, without a crash, an unplanned restart or a serious fix. Only the dashboard changed since.
 
 - **The dashboard stays where you scrolled to.** Each refresh took the cards of other programs out and put them back, so the page was shorter for a moment and jumped. They now change in place, and what is at the top of the window stays there when a card above it grows or shrinks.
 - **The columns of all tiles have fixed widths.** Those of Sources, Public IPs, Resting hosts and Requests with a key followed the figures in them and moved at every refresh.
