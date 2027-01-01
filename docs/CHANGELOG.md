@@ -6,6 +6,7 @@ Versioning: bug fixes and minor changes raise the last number (0.0.x), new featu
 
 - **The dashboard stays where you scrolled to.** Each refresh took the cards of other programs out and put them back, so the page was shorter for a moment and jumped. They now change in place, and what is at the top of the window stays there when a card above it grows or shrinks.
 - **The columns of all tiles have fixed widths.** Those of Sources, Public IPs, Resting hosts and Requests with a key followed the figures in them and moved at every refresh.
+- **The Connections tile says what it counts:** sourcecache's own connections, not those of other programs on the machine.
 
 ## 0.29.3 — 2026-12-31
 
