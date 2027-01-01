@@ -4,6 +4,7 @@ Versioning: bug fixes and minor changes raise the last number (0.0.x), new featu
 
 ## Unreleased
 
+- **The cards of other programs can be sorted.** A click on a column's title sorts by it, a second click turns the order round, a third brings back the card's own order. Times, dates and numbers are sorted by what they mean, and a dash always comes last. The browser remembers the choice.
 - **Tables in the details of a row can have fixed column widths too** (`"Name|20"`), so that short texts no longer break in the middle of a word.
 
 ## 1.0.0 — 2026-12-31

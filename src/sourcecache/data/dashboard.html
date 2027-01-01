@@ -104,7 +104,18 @@ function bars(id,rows,fmt){const box=typeof id=="string"?$(id):id; // rows: [nam
  const max=Math.max(1,...rows.map(r=>r[1].reduce((a,x)=>a+x[0],0)));
  box.replaceChildren(...rows.flatMap(([nm,parts])=>{const sum=parts.reduce((a,x)=>a+x[0],0),d=el("div");d.title=nm+": "+parts.map(x=>fmt(x[0])+" "+x[2]).join(", ");
   for(const[v,c]of parts)if(v>0){const i=el("i");i.style.background=c;i.style.width=100*v/max+"%";d.append(i)}const l=el("span","",nm);l.title=nm;return [l,d,el("b","",fmt(sum))]}))}
-function panels(){const old=[...document.querySelectorAll(".extra")],now=[],tops=old.map(e=>(e.querySelector(".scroll")||{}).scrollTop||0),at=document.activeElement&&document.activeElement.dataset.row; // changed in place: with the cards taken out the page is shorter for a moment, and jumps
+// what a shown value is worth when sorting: numbers, "1 h 05 min", "9:15 PM", "Dec 31, 9:15 PM" by what they mean, other words by the alphabet; null (a dash) always comes last
+function worth(v){if(typeof v=="number")return v;const s=String(v??"").trim();if(!s||s=="–")return null;let m;
+ if(/^-?[\d,]+(\.\d+)?%?$/.test(s))return +s.replace(/[,%]/g,"");
+ if(/^\d+ (d|h|min|s)( \d+ (d|h|min|s))*$/.test(s))return [...s.matchAll(/(\d+) (d|h|min|s)/g)].reduce((a,x)=>a+x[1]*{d:86400,h:3600,min:60,s:1}[x[2]],0);
+ if(m=s.match(/^(?:(\w{3} \d+), )?(\d+):(\d\d) ([AP])M$/)){const now=new Date(D.at*1e3),t=m[1]?new Date(m[1]+", "+now.getFullYear()):new Date(now);t.setHours(m[2]%12+(m[4]=="P"?12:0),+m[3],0,0);if(t>+now+864e5)t.setFullYear(t.getFullYear()-1);return t/1e3}
+ return s.toLowerCase()}
+function inOrder(rows,i,dir){const k=rows.map((r,q)=>[worth(r[i]),q]),w=(a,b)=>typeof a=="number"&&typeof b=="number"?a-b:String(a).localeCompare(String(b),"en",{numeric:true});
+ return k.sort((a,b)=>a[0]==null||b[0]==null?(a[0]==null)-(b[0]==null)||a[1]-b[1]:dir*w(a[0],b[0])||a[1]-b[1]).map(x=>rows[x[1]])}
+// a click on a column's title: numbers from the top down and words from A to Z first, then the other way round, then the card's own order again
+const order=(()=>{try{return JSON.parse(mem("sc-order"))||{}}catch{return {}}})();
+function reorder(card,i,first){const o=order[card];if(!o||o[0]!=i)order[card]=[i,first];else if(o[1]==first)o[1]=-first;else delete order[card];keep("sc-order",JSON.stringify(order));panels()}
+function panels(){const old=[...document.querySelectorAll(".extra")],now=[],tops=old.map(e=>(e.querySelector(".scroll")||{}).scrollTop||0),at=document.activeElement&&document.activeElement.dataset.row,col=document.activeElement&&document.activeElement.dataset.col; // changed in place: with the cards taken out the page is shorter for a moment, and jumps
  D.panels.forEach((p,card)=>{const wide=p.columns.length>3,c=el("section","card extra "+(p.columns.length?"w4":"w2")),h=el("header"),age=p.updated?D.at-p.updated:0;
   h.append(el("h2","",p.title));h.append(el("small","",(p.note||"")+(p.updated?(p.note?" · ":"")+(age>180?"not updated for "+span(age):"updated "+clock(p.updated)):"")));c.append(h);
   if(p.facts.length){const d=el("div","now");for(const[a,b]of p.facts){const x=el("div");x.append(el("b","",b),el("span","",a));d.append(x)}c.append(d)}
@@ -112,15 +123,16 @@ function panels(){const old=[...document.querySelectorAll(".extra")],now=[],tops
      W=p.columns.map(x=>x.match(/^(.*)\|(>?)(\d+)$/)),fixed=W.every(Boolean), // "Name|20": 20 parts wide, "Name|>8": to the right
      num=i=>fixed?W[i][2]==">":p.rows.length&&p.rows.every(r=>typeof r[i]=="number");
    if(fixed){const g=el("colgroup"),sum=W.reduce((a,w)=>a+ +w[3],0);t.className="fixed";for(const w of W){const k=el("col");k.style.width=100*w[3]/sum+"%";g.append(k)}t.append(g)}
-   p.columns.forEach((x,i)=>{const h=el("th",num(i)?"":"l",fixed?W[i][1]:x);if(fixed)h.title=W[i][1];hd.append(h)});th.append(hd);
-   for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>{const td=el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v);if(fixed)td.title=td.textContent;tr.append(td)});
+   const so=order[p.title]&&order[p.title][0]<p.columns.length?order[p.title]:null;
+   p.columns.forEach((x,i)=>{const nm=fixed?W[i][1]:x,on=so&&so[0]==i,h=el("th",num(i)?"":"l"),b=el("button",on?(so[1]>0?"up":"down"):"",nm);h.scope="col";h.setAttribute("aria-sort",on?(so[1]>0?"ascending":"descending"):"none");b.title=nm+": click to sort";b.dataset.col=card+"/"+i;b.onclick=()=>reorder(p.title,i,num(i)?-1:1);h.append(b);hd.append(h)});th.append(hd);
+   for(const r of so?inOrder(p.rows,...so):p.rows){const tr=el("tr");r.forEach((v,i)=>{const td=el("td",num(i)?"":"l",typeof v=="number"?nf.format(v):v);if(fixed)td.title=td.textContent;tr.append(td)});
     const row=p.details[p.rows.indexOf(r)];if(row){const b=el("button","",tr.cells[0].textContent);b.dataset.row=card+"/"+row;b.title=(fixed?b.textContent+": show":"Show")+" the details";tr.cells[0].replaceChildren(b);tr.className="open"+(seen&&seen.card==card&&seen.row==row?" sel":"");tr.onclick=()=>show(card,row,b.textContent)}
     tb.append(tr)}
    if(!p.rows.length){const tr=el("tr"),td=el("td","","Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}
    t.append(th,tb);s.append(t);c.append(s)}
   now.push(c);old[card]?old[card].replaceWith(c):$("grid").insertBefore(c,$("busy"))});
  old.slice(now.length).forEach(e=>e.remove());now.forEach((c,i)=>{const s=c.querySelector(".scroll");if(s)s.scrollTop=tops[i]||0});
- if(at)rowButton(at)?.focus({preventScroll:true})}
+ if(at)rowButton(at)?.focus({preventScroll:true});if(col)[...document.querySelectorAll("[data-col]")].find(b=>b.dataset.col==col)?.focus({preventScroll:true})}
 // the details of one row of a card, beside the page: whatever its program wrote, as facts, graphs, bars, tables and lists
 let seen=null;
 const rowButton=k=>[...document.querySelectorAll("[data-row]")].find(b=>b.dataset.row==k), units={number:short,bytes:size,"bytes/s":rate,percent:pct};

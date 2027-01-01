@@ -53,7 +53,7 @@ dt{color:var(--dim)}dd{margin:0;text-align:right;white-space:nowrap;font-variant
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 th{position:sticky;top:0;background:var(--card);color:var(--dim);font-weight:500;font-size:12px;text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
 th button{background:none;border:0;padding:0;cursor:pointer;color:inherit;font-weight:500}
-th button:hover{color:var(--text)}
+th button:hover{color:var(--text)}.extra th button.up,.extra th button.down{color:var(--text)}.extra th button.up:before,.extra th button.down:before{content:"▲";font-size:8px;display:inline-block;width:9px;margin-left:-9px;vertical-align:1px}.extra th button.down:before{content:"▼"}.extra th button{display:block;width:calc(100% + 10px);margin-left:-10px;padding-left:10px;text-align:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
 th:first-child,td:first-child{text-align:left;padding-left:0}
 td.l,th.l{text-align:left}

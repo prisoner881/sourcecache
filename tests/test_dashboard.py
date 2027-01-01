@@ -178,3 +178,13 @@ def test_the_tiles_columns_have_fixed_widths():
     calls = re.findall(r' grid\("([\w-]+)".*?w:\[([\d,]+)\]\}\)', text)
     assert {name for name, _ in calls} == {"t-src", "t-ip", "t-rest", "t-key"} == set(re.findall(r'grid\("(t-[\w-]+)"', text))
     assert ".fixed{table-layout:fixed" in text and "forEach(e=>e.remove());\n D.panels" not in text
+
+
+def test_every_tile_of_another_program_can_be_sorted():
+    """A click on a column's title sorts by what a value means; the focus and the order survive the redraw every ten seconds."""
+    text = dashboard.page().decode()
+    start = text.index("function panels(){")
+    panels = text[start:text.index("// the details of one row", start)]
+    assert "reorder(p.title,i,num(i)?-1:1)" in panels and "inOrder(p.rows,...so)" in panels and "dataset.col" in panels
+    assert "p.details[p.rows.indexOf(r)]" in panels  # the details belong to the row, wherever it is shown
+    assert 'keep("sc-order"' in text
