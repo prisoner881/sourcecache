@@ -2,6 +2,10 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
+## Unreleased
+
+- **Tables in the details of a row can have fixed column widths too** (`"Name|20"`), so that short texts no longer break in the middle of a word.
+
 ## 1.0.0 — 2026-12-31
 
 The first stable release: 0.29.2 and 0.29.3 ran for 24 hours, with more than 30 scans at a time, without a crash, an unplanned restart or a serious fix. Only the dashboard changed since.

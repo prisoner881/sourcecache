@@ -156,7 +156,10 @@ function drawer(){const d=seen.d,top=$("dw").scrollTop,H=d.history||{rows:[]},C=
   if(p.series){const f=units[p.unit]||short,se=p.series.slice(0,2),end=H.rows.at(-1),first=H.rows.find(r=>se.some(s=>r[s[1]]!=null)),pl=el("div","plot");c.append(legend(se.map(s=>s[0]),se.map(s=>end&&end[s[1]]!=null?f(end[s[1]]):"–")),pl);
    later.push(()=>plot(pl,se.map((s,i)=>[s[0].toLowerCase(),C[i],r=>r[s[1]]]),f,0,{rows:H.rows,start:first?Math.min(first[0],end[0]-600):d.updated-600,end:end?end[0]:d.updated}))}
   if(p.bars){const x=el("div","bars");c.append(legend(p.parts||[]),x);bars(x,p.bars.map(([nm,...v])=>[nm,v.slice(0,2).map((y,i)=>[y,C[i],(p.parts||[])[i]||""])]),n)}
-  if(p.columns){const s=el("div","scroll"),t=el("table"),num=i=>p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",x)));th.append(hd);
+  if(p.columns){const s=el("div","scroll"),t=el("table"),W=p.columns.map(x=>x.match(/^(.*)\|(>?)(\d+)$/)),set=W.every(Boolean), // widths as in panels()
+    num=i=>set?W[i][2]==">":p.rows.length&&p.rows.every(r=>typeof r[i]=="number"),hd=el("tr"),th=el("thead"),tb=el("tbody");
+   if(set){const g=el("colgroup"),sum=W.reduce((a,w)=>a+ +w[3],0);t.className="set";for(const w of W){const k=el("col");k.style.width=100*w[3]/sum+"%";g.append(k)}t.append(g)}
+   p.columns.forEach((x,i)=>hd.append(el("th",num(i)?"":"l",set?W[i][1]:x)));th.append(hd);
    for(const r of p.rows){const tr=el("tr");r.forEach((v,i)=>tr.append(el("td",num(i)?"":i?"l":"l t",typeof v=="number"?nf.format(v):v)));tb.append(tr)}
    if(!p.rows.length){const tr=el("tr"),td=el("td","",p.none||"Nothing to show");td.colSpan=p.columns.length;tr.append(td);tb.append(tr)}t.append(th,tb);s.append(t);c.append(s)}
   if(p.list){const x=el("div","tags");x.tabIndex=0;x.append(...p.list.map(v=>el("span","",v)));c.append(p.list.length?x:el("p","none",p.none||"Nothing to show"))}
