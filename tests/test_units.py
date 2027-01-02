@@ -1079,6 +1079,14 @@ def test_stats_asked_again_meanwhile_is_counted_once(tmp_path):
     asyncio.run(go())
 
 
+def test_wikidata_hosts_share_one_pace():
+    """The query service's new address must not get a pace, or a pause after a refusal, of its own."""
+    c = config.parse({})
+    hosts = {"query-next.wikidata.org", "query.wikidata.org", "www.wikidata.org"}
+    assert set(next(g for g in c.shared_limits if g.name == "wikidata").hosts) == hosts
+    assert set(next(s for s in c.sources if s.name == "wikidata").hosts) == hosts
+
+
 def test_a_contact_must_be_an_address():
     """An unevaluated "$(grep '...@...' file)" reached Wikimedia as our contact."""
     from sourcecache.service import upstream_headers

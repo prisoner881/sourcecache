@@ -66,7 +66,7 @@ outbound:
     # Wikimedia's robot policy: one question at a time for all our addresses together, and five seconds' pause
     # after one that took long. Asked faster, it blocks the tool by its User-Agent (403, Dec 2026).
     wikidata:
-      hosts: [query.wikidata.org, www.wikidata.org]
+      hosts: [query-next.wikidata.org, query.wikidata.org, www.wikidata.org]
       interval: 6s
       max_wait: 60s
 
@@ -391,7 +391,7 @@ sources:
     limits: {concurrency: 2, interval: 150ms}
 
   - name: wikidata                    # structurefinder, domainfinder
-    hosts: [query.wikidata.org, www.wikidata.org]
+    hosts: [query-next.wikidata.org, query.wikidata.org, www.wikidata.org]
     ttl: 7d
     limits: {concurrency: 1, interval: 1s}   # and one pace for all addresses: outbound.shared_limits
     rate_limit_status: [403]           # "Please respect our robot policy": nobody asks for a while

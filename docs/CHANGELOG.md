@@ -2,8 +2,9 @@
 
 Versioning: bug fixes and minor changes raise the last number (0.0.x), new features the middle number (0.x.0). The first number changes only for a release the owner designates as major.
 
-## Unreleased
+## 1.0.1 — 2027-01-02
 
+- **Wikidata's new query service** (`query-next.wikidata.org`, version 2) is known: the same source as `query.wikidata.org` and `www.wikidata.org`, with the one pace and the one pause after a refusal that count for all three together.
 - **The cards of other programs can be sorted.** A click on a column's title sorts by it, a second click turns the order round, a third brings back the card's own order. Times, dates and numbers are sorted by what they mean, and a dash always comes last. The browser remembers the choice.
 - **Tables in the details of a row can have fixed column widths too** (`"Name|20"`), so that short texts no longer break in the middle of a word.
 
